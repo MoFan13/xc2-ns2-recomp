@@ -59,6 +59,22 @@ Players can install a pack in two ways:
 
 ---
 
+### Pack metadata (optional)
+
+A pack may carry an optional top-level `meta` object. The runtime only reads `speakers` and `cues`, so adding `meta` is safe and older loaders ignore it:
+
+```json
+"meta": {
+  "pack_version": "1.3",
+  "language": "en_unburger",
+  "display_name": "English (UNBURGER)"
+}
+```
+
+- `display_name` - the name the launcher shows in **Settings -> In-Game Features -> Voice subtitle language**. Without it the file stem is shown. This is the supported way to give a variant pack a readable name; do not rely on the launcher knowing your code.
+- Packs whose stem extends a built-in code (`en_unburger`, `en-retranslated`, ...) are listed **right after that base language** in the selector.
+- `pack_version`, `quality`, `verified`, `upstream`, `updated` are free-form descriptive fields for humans and pack managers; the game never reads them.
+
 ## 3. JSON Schema Specification
 
 Each `.json` file must be valid UTF-8 (BOM optional) with a top-level object containing `speakers` (optional — falls back to built-in speaker metadata) and `cues` (required):
@@ -190,6 +206,22 @@ Keys are Wwise event names (e.g. `voice_01050101_Play`) or decimal cue ID string
 > 单位（约 100 个汉字，或 210 个拉丁字母），底栏约 270 单位。只有仍然放不下的行才会用 `...` 截断。
 
 ---
+
+### 包元数据（可选）
+
+包可以带一个可选的顶层 `meta` 对象。运行时只读 `speakers` 与 `cues`，所以加 `meta` 是安全的，旧加载器会忽略它：
+
+```json
+"meta": {
+  "pack_version": "1.3",
+  "language": "en_unburger",
+  "display_name": "English (UNBURGER)"
+}
+```
+
+- `display_name`：启动器「设置 → 游戏内增强 → 语音字幕语言」里显示的名字；不写就显示文件名。这是给变体包起可读名字的正式方式，不要指望启动器认识你的语言码。
+- 文件名以某个内置语言码开头（`en_unburger`、`en-retranslated` 等）的包，会在下拉框里排在该语言的**正后方**。
+- `pack_version` / `quality` / `verified` / `upstream` / `updated` 是给人看的描述字段，游戏不读。
 
 ## 3. JSON 格式规范
 
