@@ -21,8 +21,10 @@
 
 // VMA handles (the allocator header is only included by the .cpp files).
 struct VmaAllocator_T;
+struct VmaPool_T;
 struct VmaAllocation_T;
 typedef struct VmaAllocator_T* VmaAllocator;
+typedef struct VmaPool_T* VmaPool;
 typedef struct VmaAllocation_T* VmaAllocation;
 
 namespace nxrt::extras { class LowLatency; }
@@ -219,6 +221,10 @@ public:
     // Live allocation counters of the allocator (for leak checks).
     struct MemoryStats { uint64_t allocations = 0, blocks = 0, bytes = 0; };
     MemoryStats memory_stats();
+    // The dedicated [gfx] vma_tex_pool pool of sampled-only images (vk_device.cpp): whether it is in use, and what it
+    // holds. Empty counters when the switch is off or the device has no memory type for it.
+    bool stream_texture_pool_active() const { return stream_tex_pool_ != nullptr; }
+    MemoryStats stream_texture_pool_stats();
 
     struct Impl;                          // implementation detail (vk_device.cpp)
 
@@ -236,6 +242,7 @@ private:
     uint32_t timestamp_valid_bits_ = 0;
     mutable std::mutex queue_mutex_;
     VmaAllocator vma_ = nullptr;
+    VmaPool stream_tex_pool_ = nullptr;   // [gfx] vma_tex_pool; null when off or unsupported
     VkPhysicalDeviceProperties props_ = {};
     DeviceFeatures features_;
     DeviceLimitsExt limits_;

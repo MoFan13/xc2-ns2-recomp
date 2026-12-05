@@ -447,4 +447,8 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
 - **2026-12-05 (gate `film msg send` behind `[media] player_trace`):**
   - `runtime/src/media/movie_trace.cpp`: `send_msg()` now checks `g_on && nxrt::media::media_film_active()` (matching `recv_msg()`'s `if (g_on)` guard) so `film msg send` is only logged when `[media] player_trace` is enabled, instead of unconditionally emitting ~13,700+ log lines during a 4 s cutscene.
 
+- **2026-12-05 (`[gfx] vma_tex_pool`: a dedicated pool for streamed textures):**
+  - `runtime/src/gfx/vk_device.cpp`, `runtime/include/nxrt/gfx.h`: images that are sampled only (single-sampled, optimally tiled, no attachment/storage/transient use, not sparse) are sub-allocated from a dedicated `VmaPool` of 64 MiB blocks instead of the default pools, so the scenery textures the game creates and destroys at every area switch no longer fragment the memory render targets live in (the failure mode `metrist38/fefw-recomp` #304 describes on 6-8 GB cards). The pool memory type comes from `vmaFindMemoryTypeIndexForImageInfo` for a representative streamed image with device-local required; an image whose memory type does not fit, or that is larger than one block, falls back to the default pools. `Device::stream_texture_pool_stats()` exposes the pool for tests.
+  - `config/keys.tsv`, `runtime/docs/CONFIG.md`: new `[gfx] vma_tex_pool` (default `true`).
+  - `runtime/tests/gfx/test_gfx_device.cpp`: `streaming_texture_pool_isolates_sampled_images` (sampled-only images land in the pool, a render target does not, an oversized image falls back, everything frees) and `streaming_texture_pool_can_be_switched_off`.
 
