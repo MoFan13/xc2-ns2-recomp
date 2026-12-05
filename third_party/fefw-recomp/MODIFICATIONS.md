@@ -441,3 +441,6 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
   - `runtime/tests/test_media_vcodec.cpp`: `flush_rebuilds_queues_and_resets_the_end_of_stream` - a Flush with two waiting buffers must still hand out exactly two (a third Acquire answers 3604), and an end of stream after a Flush is delivered, twice in a row.
   - `config/keys.tsv`, `runtime/docs/CONFIG.md`: `movie_timer_poke`, `movie_pts_shift_ms` and `movie_pts_wallclock` name the files that actually read them (`movie_trace.cpp`, `video_codec.cpp`) instead of a `movie_player.cpp` that does not exist; `[media] video_decoder` documents `hle`/`host`.
 
+- **2026-12-05 (a film-time read says which file it is; diagnosis only):**
+  - `runtime/src/services/fs.cpp`: `trace_read()`'s film branch resolves the xbc1 record header of a 0x30-byte read and logs `file=<name>`, so a read while an inserted film plays names the resource the game is streaming. `[fs] trace_reads` cannot do it: its 6000-line budget is spent by the loading screen long before a cutscene, and the film branch is unbudgeted on purpose. No behaviour change. Used for the CG2 preload finding (handover 177: the reads are `/cache//texture/*` scene textures, not the film).
+
