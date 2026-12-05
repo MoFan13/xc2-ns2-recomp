@@ -456,3 +456,5 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
   - `config/keys.tsv`, `runtime/docs/CONFIG.md`: new `[gfx] vma_tex_pool` (default `true`).
   - `runtime/tests/gfx/test_gfx_device.cpp`: `streaming_texture_pool_isolates_sampled_images` (sampled-only images land in the pool, a render target does not, an oversized image falls back, everything frees) and `streaming_texture_pool_can_be_switched_off`.
 
+- **2026-12-05 ([media] movies = skip is a diagnostic, not a play option):**
+  - `config/keys.tsv`, `runtime/docs/CONFIG.md`: the `movies = skip` description now says what that path does to XC2 - the player does not recover from a failed open and leaves the next scene background on screen (measured 2026-12-05) - so it reads as a diagnostic switch rather than a player option.
