@@ -1373,6 +1373,10 @@ static void arm_teardown_cadence_301(uint64_t main_base, int64_t fps) {
 // auto-adapting (an 8-frame whole-screen brightness flicker). Preserve `back->ovr = 1` across
 // main+0x7b02c0 whenever `front != back` and both were 1 before the call.
 static nxrt::GuestFn g_orig_7b02c0 = nullptr;
+// How many times the game has asked for manual exposure (f_710085f420, the per-tick lock that writes back->ovr = 1).
+// The env-update wrapper only restores the back flag while this keeps moving: a lock that has stopped being written is a
+// lock the game has released, and restoring it then pins the exposure at the minigame's value (issue #185).
+static std::atomic<uint32_t> g_manual_exposure_writes{0};
 
 static void wrap_env_update_7b02c0(::Ctx* c) {
     uint64_t saved_back[4] = {};
@@ -1396,7 +1400,17 @@ static void wrap_env_update_7b02c0(::Ctx* c) {
             }
         }
     }
+    // The trace of "the game still wants manual exposure" is a call count, not a value in the ring: the lock function
+    // (main+0x85f420) is called directly from the game's own code, so only a lift-time entry hook sees it (sites-main.txt),
+    // and its value (+16) stays at one number for the whole minigame. See #185.
+    const uint32_t writes_before = g_manual_exposure_writes.load(std::memory_order_relaxed);
     if (g_orig_7b02c0) g_orig_7b02c0(c);
+    // Restore the back flag only while the game is still writing the lock. A lock that stopped being written is one the game
+    // has released; restoring it then makes the ring carry it forever and pins the exposure at the minigame's value (#185).
+    static std::atomic<uint32_t> last_consume_writes{0};
+    const uint32_t seen = last_consume_writes.load(std::memory_order_relaxed);
+    if (writes_before == seen) return;
+    last_consume_writes.store(writes_before, std::memory_order_relaxed);
     static std::atomic<bool> logged_once{false};
     for (int s = 0; s < 4; ++s) {
         if (!saved_back[s]) continue;
@@ -1418,6 +1432,13 @@ static void arm_manual_exposure_ring_fix_301(uint64_t main_base) {
         nxrt::fn_register(main_base + 0x7b02c0ull, wrap_env_update_7b02c0);
         NXLOG_I("xc2", "manual_exposure: wrapped retail 3.0.1 env-update thunk at main+0x7b02c0 (#113)");
     }
+    // The game's per-tick manual-exposure lock (f_710085f420): counted so the wrapper can tell a lock that is still being
+    // written from one it has already released (issue #185).
+    const uint32_t h = nxrt::hook_add_entry(main_base + 0x85f420ull, [](Ctx*, uint64_t, void*) -> int {
+        g_manual_exposure_writes.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    });
+    NXLOG_I("xc2", "manual_exposure: counting the per-tick lock at main+0x85f420 (hook %u)", h);
 }
 
 static void arm_frame_rate(uint64_t main_base) {

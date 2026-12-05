@@ -8,6 +8,9 @@
 # build.ps1 uses build\sites-main.txt when it exists and falls back to this file, so put your own additions
 # in build\sites-main.txt and leave this one alone.
 
+# manual-exposure lock: writes back->ovr = 1 and back->val for the current env ring slot; counted by xc2_boot.cpp
+# so the #113 back-flag preservation only runs while the game is still locking (issue #185)
+entryhook 710085f420
 entryhook 7100781798   # mtl::MemManager::allocate
 entryhook 710077ef28   # mtl::MemManager::initialize
 entryhook 710077f770   # mtl::MemManager::create(char const*)
