@@ -458,3 +458,8 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
 
 - **2026-12-05 ([media] movies = skip is a diagnostic, not a play option):**
   - `config/keys.tsv`, `runtime/docs/CONFIG.md`: the `movies = skip` description now says what that path does to XC2 - the player does not recover from a failed open and leaves the next scene background on screen (measured 2026-12-05) - so it reads as a diagnostic switch rather than a player option.
+
+- **2026-12-05 (defaults: prepare mid-sized textures early and upload them outside the render passes):**
+  - `runtime/src/gfx/nvn/nvn_texprep.cpp`: `[nvn] tex_prep_early_kb` default 1024 -> 64, so textures from 64 KiB are prepared as soon as they are registered instead of when a command list binds their handle.
+  - `runtime/src/gfx/nvn/nvn_replay.cpp`: `[nvn] tex_preupload` default false -> true, so prepared textures are uploaded at the start of a submission instead of in bursts during play.
+  - `config/keys.tsv`, `runtime/docs/CONFIG.md`: the two rows describe the new defaults. Measured 2026-12-05: Torigoth entry 187-203 -> 66 ms (two runs), DLC CG2 return 265 -> 103 ms; steady fps unchanged, memory +~0.15 GB.

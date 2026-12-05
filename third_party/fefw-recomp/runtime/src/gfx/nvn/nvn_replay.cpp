@@ -8201,7 +8201,7 @@ void replay_begin_submit(Frame& f) {
     {   // [nvn] tex_preupload (default on): textures whose background preparation has finished are uploaded here, outside every pass. An area
         // load (XC2 NS2: 402 textures, 256 MiB in one frame) otherwise ended and restarted the render pass at the first draw of each one
         // (prepare_textures): hundreds of pass breaks inside the G-buffer pass, ~90 ms of GPU time for one frame.
-        static const bool pre_on = config_get_bool("nvn", "tex_preupload", false);   // off: it uploaded textures in bursts during play, before they were needed (more 20-45 ms frames)
+        static const bool pre_on = config_get_bool("nvn", "tex_preupload", true);    // default on since 2026-12-05: with tex_prep_early_kb = 64 the textures the next scene needs are ready during the film, so the return upload is spread (DLC CG2 return 265 -> 103 ms); off keeps the old on-demand bursts
         if (pre_on && texprep::enabled()) {
             static std::vector<Ref<Texture>> ready;
             ready.clear();
