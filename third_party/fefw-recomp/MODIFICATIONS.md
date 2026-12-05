@@ -444,3 +444,7 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
 - **2026-12-05 (a film-time read says which file it is; diagnosis only):**
   - `runtime/src/services/fs.cpp`: `trace_read()`'s film branch resolves the xbc1 record header of a 0x30-byte read and logs `file=<name>`, so a read while an inserted film plays names the resource the game is streaming. `[fs] trace_reads` cannot do it: its 6000-line budget is spent by the loading screen long before a cutscene, and the film branch is unbudgeted on purpose. No behaviour change. Used for the CG2 preload finding (handover 177: the reads are `/cache//texture/*` scene textures, not the film).
 
+- **2026-12-05 (gate `film msg send` behind `[media] player_trace`):**
+  - `runtime/src/media/movie_trace.cpp`: `send_msg()` now checks `g_on && nxrt::media::media_film_active()` (matching `recv_msg()`'s `if (g_on)` guard) so `film msg send` is only logged when `[media] player_trace` is enabled, instead of unconditionally emitting ~13,700+ log lines during a 4 s cutscene.
+
+
