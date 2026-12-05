@@ -220,6 +220,40 @@ VkCommandBuffer g_bound_ib_cb = VK_NULL_HANDLE;
 VkBuffer g_bound_ib_buf = VK_NULL_HANDLE;
 VkDeviceSize g_bound_ib_off = 0;
 VkIndexType g_bound_ib_type = VK_INDEX_TYPE_MAX_ENUM;
+struct BoundDynState {
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    bool vp_valid = false, sc_valid = false;
+    uint32_t vp_count = 0, sc_count = 0;
+    VkViewport vp[16] = {};
+    VkRect2D sc[16] = {};
+    bool raster_valid = false;
+    VkCullModeFlags cull_mode = VK_CULL_MODE_NONE;
+    VkFrontFace front_face = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    VkBool32 raster_discard = VK_FALSE;
+    float line_width = 1.0f;
+    bool depth_valid = false, depth_bounds_valid = false;
+    VkBool32 depth_test = VK_FALSE, depth_write = VK_FALSE, depth_bounds_test = VK_FALSE;
+    VkCompareOp depth_compare = VK_COMPARE_OP_LESS;
+    float db_near = 0.0f, db_far = 1.0f;
+    bool stencil_test_valid = false;
+    VkBool32 stencil_test = VK_FALSE;
+    bool stencil_face_valid[2] = {};
+    VkStencilOp s_fail[2] = {}, s_pass[2] = {}, s_dfail[2] = {};
+    VkCompareOp s_func[2] = {};
+    uint32_t s_ref[2] = {}, s_vmask[2] = {}, s_wmask[2] = {};
+    bool bias_enable_valid = false, bias_vals_valid = false;
+    VkBool32 bias_enable = VK_FALSE;
+    float bias_units = 0.0f, bias_clamp = 0.0f, bias_factor = 0.0f;
+    bool blend_valid = false;
+    float blend_color[4] = {};
+    void invalidate(VkCommandBuffer new_cb = VK_NULL_HANDLE) {
+        cb = new_cb;
+        vp_valid = sc_valid = raster_valid = depth_valid = depth_bounds_valid = false;
+        stencil_test_valid = stencil_face_valid[0] = stencil_face_valid[1] = false;
+        bias_enable_valid = bias_vals_valid = blend_valid = false;
+    }
+};
+BoundDynState g_bound_dyn;
 inline void invalidate_bound_state() {
     g_bound_ds_cb = VK_NULL_HANDLE;
     g_bound_ds_layout = VK_NULL_HANDLE;
@@ -230,6 +264,7 @@ inline void invalidate_bound_state() {
     g_bound_ib_cb = VK_NULL_HANDLE;
     g_bound_ib_buf = VK_NULL_HANDLE;
     g_bound_ib_type = VK_INDEX_TYPE_MAX_ENUM;
+    g_bound_dyn.invalidate();
     for (uint16_t& m : g_ubo_dirty_mask) m = 0xFFFF;
 }
 inline void bind_index_buffer_cached(VkBuffer buf, VkDeviceSize off, VkIndexType type) {
@@ -330,9 +365,15 @@ uint32_t g_bm_vtx = 0, g_bm_ubo[6] = {}, g_bm_ssbo[6] = {};
 struct PushedSet0 {
     VkCommandBuffer cb = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout set0_layout = VK_NULL_HANDLE;
+    uint32_t push_bytes = 0;
+    VkShaderStageFlags push_stages = 0;
     struct W { uint32_t binding = 0, type = 0; VkBuffer buffer = VK_NULL_HANDLE; VkDeviceSize offset = 0, range = 0; };
     W w[32] = {};
     uint32_t count = 0;
+    bool compatible_with(const ProgLayout& pl) const {
+        return set0_layout == pl.sets[0] && push_bytes == pl.push_bytes && push_stages == pl.push_stages;
+    }
 };
 PushedSet0 g_pushed0;
 uint64_t g_lean_push_full = 0, g_lean_push_delta = 0, g_lean_push_none = 0, g_lean_push_writes = 0;
@@ -723,7 +764,7 @@ struct RsScope {
 };
 void rs_report() {
     using clk = std::chrono::steady_clock;
-    static uint64_t last_p = 0, last_tsc = 0;
+    static uint64_t last_p = 0, last_tsc = 0, last_gpu_ns = 0;
     static clk::time_point last_t{};
     const int64_t every = rs_every();
     if (every <= 0) { g_rs_active = false; return; }
@@ -731,14 +772,17 @@ void rs_report() {
     const bool was_active = g_rs_active;
     if (was_active) ++g_rs_sampled_frames;
     g_rs_active = ((p & 15u) == 0);
-    if (!last_tsc) { last_p = p; last_tsc = __rdtsc(); last_t = clk::now(); g_rs = RStats(); g_rs_sampled_frames = 0; return; }
+    if (!last_tsc) { last_p = p; last_tsc = __rdtsc(); last_gpu_ns = counters().gpu_busy_ns.load(std::memory_order_relaxed); last_t = clk::now(); g_rs = RStats(); g_rs_sampled_frames = 0; return; }
     if (p < last_p + static_cast<uint64_t>(every)) return;
     const uint64_t tsc = __rdtsc();
+    const uint64_t gpu_ns = counters().gpu_busy_ns.load(std::memory_order_relaxed);
     const clk::time_point now = clk::now();
     const double sec = std::chrono::duration<double>(now - last_t).count();
     const double us_per_cyc = sec > 0 ? sec * 1e6 / static_cast<double>(tsc - last_tsc) : 0.0;
     const double all_frames = static_cast<double>(std::max<uint64_t>(1, p - last_p));
     const double frames = static_cast<double>(std::max<uint64_t>(1, g_rs_sampled_frames));
+    const double gpu_ms = gpu_ns >= last_gpu_ns ? static_cast<double>(gpu_ns - last_gpu_ns) / (1e6 * all_frames) : 0.0;
+    last_gpu_ns = gpu_ns;
     const RStats& s = g_rs;
     auto fms = [&](int z) { return static_cast<double>(s.cyc[z]) * us_per_cyc / 1000.0 / frames; };     // ms per frame
     const double draws_pf = static_cast<double>(s.draws) / all_frames;
@@ -746,13 +790,13 @@ void rs_report() {
     double setup = 0;
     for (int z = kRsHead; z <= kRsVb; ++z) setup += fms(z);
     const double pf = 1.0 / all_frames;
-    NXLOG_I("nvn.rstats", "%.0f frames: replay %.2f ms/frame = draw setup %.2f + call %.2f + out %.2f + dispatch %.2f + rest %.2f | %.0f draws/frame "
+    NXLOG_I("nvn.rstats", "%.0f frames: replay %.2f ms/frame = draw setup %.2f + call %.2f + out %.2f + dispatch %.2f + rest %.2f | gpu %.2f ms/frame | %.0f draws/frame "
             "(%.0f desc, %.0f pipe, %.0f ubo-only, %.0f layouts, %.0f keys), %.0f dispatches, %.0f culled | per draw us: head %.2f prep %.2f fb %.2f pass %.2f pipe %.2f dyn %.2f "
             "sets %.2f (alloc+update %.2f) vb %.2f call %.2f out %.2f | sets/frame %.0f (%.1f%% cached, %.0f writes) | resolves/frame tex %.0f img %.0f (memo %.0f) | "
             "binds/frame %.0f (%.1f%% same) | set misses/frame: new layout or submission %.0f, only uniform offsets %.0f, only uniform buffers %.0f, "
             "textures %.0f, other %.0f | rt_check %llu checked, %llu mismatches",
             frames, fms(kRsAll), setup, fms(kRsCall), fms(kRsOut), fms(kRsDispatch),
-            fms(kRsAll) - setup - fms(kRsCall) - fms(kRsOut) - fms(kRsDispatch), s.draws * pf, s.draws_desc * pf, s.draws_pipe * pf, s.draws_ubo * pf, s.layouts * pf,
+            fms(kRsAll) - setup - fms(kRsCall) - fms(kRsOut) - fms(kRsDispatch), gpu_ms, s.draws * pf, s.draws_desc * pf, s.draws_pipe * pf, s.draws_ubo * pf, s.layouts * pf,
             s.keys * pf, s.dispatches * pf, s.culled * pf, dus(kRsHead), dus(kRsPrep), dus(kRsFb), dus(kRsPass), dus(kRsPipe), dus(kRsDyn), dus(kRsSets), dus(kRsAlloc), dus(kRsVb),
             dus(kRsCall), dus(kRsOut), s.sets * pf, s.sets ? 100.0 * static_cast<double>(s.set_hits) / static_cast<double>(s.sets) : 0.0,
             s.set_writes * pf, s.res_tex * pf, s.res_img * pf, s.res_memo * pf, s.binds * pf,
@@ -1274,7 +1318,7 @@ bool ensure_pass(bool depth_ro = false, bool writes = false, bool depth_general 
     }
     (void)last;
     gstamp("pass setup");
-    {
+    if (device().features().device_diagnostic_checkpoints) {
         char cp[96];
         std::snprintf(cp, sizeof cp, "pass %ux%u c%u:%u d:%u", extent.width, extent.height,
                       S.ncolor, S.ncolor ? static_cast<unsigned>(P.color_fmt[0]) : 0u,
@@ -1286,7 +1330,6 @@ bool ensure_pass(bool depth_ro = false, bool writes = false, bool depth_general 
     P.targets_clean = true;
     P.int_outputs = want_int_out;
     counters().passes.fetch_add(1, std::memory_order_relaxed);
-    g_bound_pipeline = VK_NULL_HANDLE;
     return true;
 }
 
@@ -1507,8 +1550,19 @@ void set_viewports_and_scissors() {
             sc[i] = {{0, 0}, P.extent};
         }
     }
-    vkCmdSetViewportWithCount(cb, nvp, vp);
-    vkCmdSetScissorWithCount(cb, nvp, sc);
+    if (g_bound_dyn.cb != cb) g_bound_dyn.invalidate(cb);
+    if (!g_bound_dyn.vp_valid || g_bound_dyn.vp_count != nvp || std::memcmp(g_bound_dyn.vp, vp, nvp * sizeof(VkViewport)) != 0) {
+        vkCmdSetViewportWithCount(cb, nvp, vp);
+        g_bound_dyn.vp_valid = true;
+        g_bound_dyn.vp_count = nvp;
+        std::memcpy(g_bound_dyn.vp, vp, nvp * sizeof(VkViewport));
+    }
+    if (!g_bound_dyn.sc_valid || g_bound_dyn.sc_count != nvp || std::memcmp(g_bound_dyn.sc, sc, nvp * sizeof(VkRect2D)) != 0) {
+        vkCmdSetScissorWithCount(cb, nvp, sc);
+        g_bound_dyn.sc_valid = true;
+        g_bound_dyn.sc_count = nvp;
+        std::memcpy(g_bound_dyn.sc, sc, nvp * sizeof(VkRect2D));
+    }
 }
 
 // ---- descriptor sets ---------------------------------------------------------------------------------------------------------
@@ -3506,6 +3560,7 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set, PushSet0* out_push
     }
     if (use_tpl) {
         if (const VkDescriptorSet hit = g_set_cache.find(key)) { ++g_rs.set_hits; return hit; }
+        RsScope rs_alloc(kRsAlloc);
         VkDescriptorSet ds = F->alloc_set(pl.sets[set]);
         if (!ds) return VK_NULL_HANDLE;
         g_rs.set_writes += tpl_idx;
@@ -3573,15 +3628,44 @@ void support_for_draw(const ProgLayout& pl, bool compute) {
     // the fragment shader's textures first, then the vertex shader's after them
     const ShaderInfo* fs = compute ? nullptr : S.stage[kFragment];
     const ShaderInfo* vs = compute ? S.stage[kCompute] : S.stage[kVertex];
-    auto tex_count = [](const ShaderInfo* sh) {
-        int n = 0;
-        for (const DescriptorBinding& b : sh->refl.bindings)
-            if (b.count == 1 && (b.type == DescriptorType::CombinedImageSampler || b.type == DescriptorType::SampledImage || b.type == DescriptorType::UniformTexelBuffer ||
-                                 b.type == DescriptorType::StorageImage || b.type == DescriptorType::StorageTexelBuffer))
-                ++n;
-        return n;
+    // Cache fragment shader binding metadata (frag_count, tex_n, sorted img_bindings) per ShaderInfo* to avoid
+    // scanning fs->refl.bindings twice and heap-allocating img_bindings on every draw.
+    struct FsScaleMeta {
+        int frag_count = 0;
+        int tex_n = 0;
+        std::vector<uint32_t> img_bindings;
     };
-    if (fs) frag_count = tex_count(fs);
+    const FsScaleMeta* fs_meta = nullptr;
+    if (fs) {
+        static std::unordered_map<const ShaderInfo*, FsScaleMeta> s_fs_meta;
+        struct Slot { const ShaderInfo* sh = nullptr; const FsScaleMeta* meta = nullptr; };
+        constexpr size_t kSlots = 256;
+        static Slot slots[kSlots];
+        const size_t si = (reinterpret_cast<uintptr_t>(fs) >> 6) & (kSlots - 1);
+        if (slots[si].sh == fs) {
+            fs_meta = slots[si].meta;
+        } else {
+            auto it = s_fs_meta.find(fs);
+            if (it == s_fs_meta.end()) {
+                FsScaleMeta m;
+                for (const DescriptorBinding& b : fs->refl.bindings) {
+                    if (b.count != 1) continue;
+                    if (b.type == DescriptorType::CombinedImageSampler || b.type == DescriptorType::SampledImage || b.type == DescriptorType::UniformTexelBuffer) {
+                        ++m.frag_count;
+                        ++m.tex_n;
+                    } else if (b.type == DescriptorType::StorageImage || b.type == DescriptorType::StorageTexelBuffer) {
+                        ++m.frag_count;
+                        m.img_bindings.push_back(b.set << 16 | b.binding);
+                    }
+                }
+                std::sort(m.img_bindings.begin(), m.img_bindings.end());
+                it = s_fs_meta.emplace(fs, std::move(m)).first;
+            }
+            fs_meta = &it->second;
+            slots[si] = {fs, fs_meta};
+        }
+        frag_count = fs_meta->frag_count;
+    }
     // the native size of the render target, for the fragment rule below
     Texture* rt = S.ncolor && S.color_tex[0] ? S.color_tex[0].get() : S.depth_tex.get();
     // Ryujinx: a texture whose size is the render target's size times one factor on both axes interpolates the scaled pixels with
@@ -3593,17 +3677,10 @@ void support_for_draw(const ProgLayout& pl, bool compute) {
     };
     // A fragment shader's storage images an imageLoad reads at a scale (prepare_textures keeps the scale of an image only read): their
     // scales follow the textures' (the harness numbers images after the textures, in binding order).
-    if (fs) {
-        int tex_n = 0;
-        std::vector<uint32_t> img_bindings;
-        for (const DescriptorBinding& b : fs->refl.bindings) {
-            if (b.count != 1) continue;
-            if (b.type == DescriptorType::CombinedImageSampler || b.type == DescriptorType::SampledImage || b.type == DescriptorType::UniformTexelBuffer) ++tex_n;
-            else if (b.type == DescriptorType::StorageImage || b.type == DescriptorType::StorageTexelBuffer) img_bindings.push_back(b.set << 16 | b.binding);
-        }
-        std::sort(img_bindings.begin(), img_bindings.end());
-        for (const BindingDesc& d : pl.bindings) {
-            if (d.type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE || d.shader != fs) continue;
+    for (uint32_t bi : pl.prep_tex_idx) {
+        const BindingDesc& d = pl.bindings[bi];
+        if (d.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
+            if (!fs_meta || d.shader != fs || fs_meta->img_bindings.empty()) continue;
             const DescriptorBinding& b = d.shader->refl.bindings[d.index];
             if (b.count != 1) continue;
             TexResolved tmp;
@@ -3611,14 +3688,14 @@ void support_for_draw(const ProgLayout& pl, bool compute) {
             if (!tex) continue;
             const float s = tex_scale(tex);
             if (s == 1.0f) continue;
-            const auto at = std::find(img_bindings.begin(), img_bindings.end(), b.set << 16 | b.binding);
-            const int slot = 1 + tex_n + static_cast<int>(at - img_bindings.begin());
-            if (at == img_bindings.end() || slot >= 73) continue;
+            const auto& imgs = fs_meta->img_bindings;
+            const auto at = std::find(imgs.begin(), imgs.end(), b.set << 16 | b.binding);
+            const int slot = 1 + fs_meta->tex_n + static_cast<int>(at - imgs.begin());
+            if (at == imgs.end() || slot >= 73) continue;
             sc[slot] = frag_sign(tex, s);
             any = true;
+            continue;
         }
-    }
-    for (const BindingDesc& d : pl.bindings) {
         if (d.type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) continue;
         const DescriptorBinding& b = d.shader->refl.bindings[d.index];
         if (b.count != 1 || b.binding >= 640) continue;
@@ -3641,7 +3718,7 @@ void support_for_draw(const ProgLayout& pl, bool compute) {
             // Ryujinx: a texture whose size is the render target's size times one factor on both axes interpolates the scaled pixels
             // with gl_FragCoord (a negative scale tells TexelFetchScale to)
             const float rw = static_cast<float>(rt->b.width), rh = static_cast<float>(rt->b.height);
-            if (tex->b.width > 0 && tex->b.height > 0 && rw / static_cast<float>(tex->b.width) == rh / static_cast<float>(tex->b.height)) s = -s;
+            if (tex->b.width > 0 && tex->b.height > 0 && rw / static_cast<float>(tex->b.width) == rh / static_cast<float>(tex->b.height) ) s = -s;
         }
         sc[slot] = s;
         any = true;
@@ -3672,7 +3749,7 @@ void push_set0(VkPipelineBindPoint bp, const ProgLayout& pl, const VkWriteDescri
         vkCmdPushDescriptorSetKHR(F->cb, bp, pl.layout, 0, count, writes);
         return;
     }
-    const bool same_state = ps.cb == F->cb && ps.layout == pl.layout && ps.count == count;
+    const bool same_state = ps.cb == F->cb && (ps.layout == pl.layout || ps.compatible_with(pl)) && ps.count == count;
     VkWriteDescriptorSet changed[32];
     uint32_t nchg = 0;
     for (uint32_t i = 0; i < count; ++i) {
@@ -3685,6 +3762,9 @@ void push_set0(VkPipelineBindPoint bp, const ProgLayout& pl, const VkWriteDescri
     }
     ps.cb = F->cb;
     ps.layout = pl.layout;
+    ps.set0_layout = pl.sets[0];
+    ps.push_bytes = pl.push_bytes;
+    ps.push_stages = pl.push_stages;
     ps.count = count;
     if (!nchg) { ++g_lean_push_none; return; }
     if (nchg == count) {
@@ -3706,8 +3786,8 @@ void push_set0(VkPipelineBindPoint bp, const ProgLayout& pl, const VkWriteDescri
 void bind_sets(const ProgLayout& pl, VkPipelineBindPoint bp) {
     VkDescriptorSet ds[kPoolSet + 1] = {};
     PushSet0 push0;
-    // sets bound with another layout may disturb what set 0 holds for the layout of the last push (push_set0)
-    if (bp == VK_PIPELINE_BIND_POINT_GRAPHICS && g_pushed0.layout != pl.layout) g_pushed0.cb = VK_NULL_HANDLE;
+    // Only invalidate set 0 when the new pipeline layout is incompatible for set 0 (different set-0 layout or push constant range).
+    if (bp == VK_PIPELINE_BIND_POINT_GRAPHICS && g_pushed0.layout != pl.layout && !g_pushed0.compatible_with(pl)) g_pushed0.cb = VK_NULL_HANDLE;
     for (uint32_t set = 0; set < 4; ++set) {
         if (!pl.has_set[set]) continue;
         ds[set] = build_set(pl, set, set == 0 && pl.push_set0 ? &push0 : nullptr);
@@ -4048,6 +4128,7 @@ EffectiveDepth effective_depth(const Pass& P) {
 
 void set_dynamic_state(uint32_t dirty, VkPrimitiveTopology topo, bool indexed, int index_type) {
     VkCommandBuffer cb = F->cb;
+    if (g_bound_dyn.cb != cb) g_bound_dyn.invalidate(cb);
     if (dirty & kDynVp) set_viewports_and_scissors();
     const bool cull_off = cull_off_for_current_draw();
     // [nvn] cull_off_all (NXRT_NVN_CULL_OFF_ALL, default 0): rasterise every draw with both faces. The probe for "this prop is not
@@ -4065,7 +4146,7 @@ void set_dynamic_state(uint32_t dirty, VkPrimitiveTopology topo, bool indexed, i
             NXLOG_W("nvn.replay", "front face mode %d -> %d (live)", ff_applied, ff_now);
             ff_applied = ff_now;
         }
-        vkCmdSetCullMode(cb, (cull_off || cull_off_all) ? VK_CULL_MODE_NONE : vk_cull_mode(S.poly.cull_face));
+        const VkCullModeFlags cm = (cull_off || cull_off_all) ? VK_CULL_MODE_NONE : vk_cull_mode(S.poly.cull_face);
         // The front face is numbered in Vulkan's framebuffer coordinates (y down), NVN's in GL's (y up), and the upper-left window
         // origin makes the viewport flip y (set_viewports_and_scissors), which reverses the winding the rasterizer computes. So the
         // Vulkan enum only matches the console's once the viewport flip is accounted for: flip the front face exactly when the
@@ -4075,7 +4156,7 @@ void set_dynamic_state(uint32_t dirty, VkPrimitiveTopology topo, bool indexed, i
         //   [nvn] front_face_mode: 0 = flip with the lower-left origin (the old, inverted choice), 1 = flip with the flipped
         //                          viewport (default), 2 = never, 3 = always.
         static const int ff_cfg = static_cast<int>(std::clamp<int64_t>(nxrt::config_get_int("nvn", "front_face_mode", 1), 0, 3));
-const int ff_mode = std::clamp(hot_int("front_face", ff_cfg), 0, 3);   // live: [nvn] hot_state_file, line "front_face=N"
+        const int ff_mode = std::clamp(hot_int("front_face", ff_cfg), 0, 3);   // live: [nvn] hot_state_file, line "front_face=N"
         VkFrontFace ff = vk_front_face(S.poly.front_face);
         const bool vp_flipped = S.window_origin != NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT;
         const bool flip_ff = ff_mode == 3 || (ff_mode == 1 && vp_flipped) || (ff_mode == 0 && !vp_flipped);
@@ -4092,9 +4173,25 @@ const int ff_mode = std::clamp(hot_int("front_face", ff_cfg), 0, 3);   // live: 
             }
         }
         if (flip_ff) ff = ff == VK_FRONT_FACE_CLOCKWISE ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
-        vkCmdSetFrontFace(cb, ff);
-        vkCmdSetRasterizerDiscardEnable(cb, S.rasterizer_discard);
-        vkCmdSetLineWidth(cb, device().features().wide_lines ? std::max(1.0f, S.line_width) : 1.0f);
+        const VkBool32 rd = S.rasterizer_discard ? VK_TRUE : VK_FALSE;
+        const float lw = device().features().wide_lines ? std::max(1.0f, S.line_width) : 1.0f;
+        if (!g_bound_dyn.raster_valid || cm != g_bound_dyn.cull_mode) {
+            vkCmdSetCullMode(cb, cm);
+            g_bound_dyn.cull_mode = cm;
+        }
+        if (!g_bound_dyn.raster_valid || ff != g_bound_dyn.front_face) {
+            vkCmdSetFrontFace(cb, ff);
+            g_bound_dyn.front_face = ff;
+        }
+        if (!g_bound_dyn.raster_valid || rd != g_bound_dyn.raster_discard) {
+            vkCmdSetRasterizerDiscardEnable(cb, rd);
+            g_bound_dyn.raster_discard = rd;
+        }
+        if (!g_bound_dyn.raster_valid || lw != g_bound_dyn.line_width) {
+            vkCmdSetLineWidth(cb, lw);
+            g_bound_dyn.line_width = lw;
+        }
+        g_bound_dyn.raster_valid = true;
     }
     if (topo != g_topo) {
         vkCmdSetPrimitiveTopology(cb, topo);
@@ -4103,7 +4200,7 @@ const int ff_mode = std::clamp(hot_int("front_face", ff_cfg), 0, 3);   // live: 
     const bool restart = S.prim_restart && indexed &&
                          ((index_type == NVN_INDEX_TYPE_UNSIGNED_INT && S.restart_index == 0xffffffffu) || (index_type == NVN_INDEX_TYPE_UNSIGNED_SHORT && S.restart_index == 0xffffu) ||
                           (index_type == NVN_INDEX_TYPE_UNSIGNED_BYTE && S.restart_index == 0xffu));
-    if (!g_restart_valid || restart != g_restart || (dirty & kDynRaster)) {
+    if (!g_restart_valid || restart != g_restart) {
         vkCmdSetPrimitiveRestartEnable(cb, restart);
         g_restart = restart;
         g_restart_valid = true;
@@ -4166,64 +4263,133 @@ const int ff_mode = std::clamp(hot_int("front_face", ff_cfg), 0, 3);   // live: 
         depth_off_prev = depth_off;
         depth_write_prev = depth_write_on;
         depth_flip_prev = depth_flip;
-        vkCmdSetDepthTestEnable(cb, have_depth && S.ds.depth_test && !depth_off);
-        vkCmdSetDepthWriteEnable(cb, have_depth && (depth_write_on || (!P.depth_ro && S.ds.depth_test && S.ds.depth_write)));
-        vkCmdSetDepthCompareOp(cb, vk_compare_op(depth_flip ? mirrored_depth_func(depth_func(S.ds.depth_func ? S.ds.depth_func : NVN_DEPTH_FUNC_LESS))
-                                                          : depth_func(S.ds.depth_func ? S.ds.depth_func : NVN_DEPTH_FUNC_LESS)));
-        vkCmdSetDepthBoundsTestEnable(cb, have_depth && S.depth_bounds && device().features().depth_bounds);
-        if (S.depth_bounds && device().features().depth_bounds) vkCmdSetDepthBounds(cb, S.db_near, S.db_far);
+        const VkBool32 dt = (have_depth && S.ds.depth_test && !depth_off) ? VK_TRUE : VK_FALSE;
+        const VkBool32 dw = (have_depth && (depth_write_on || (!P.depth_ro && S.ds.depth_test && S.ds.depth_write))) ? VK_TRUE : VK_FALSE;
+        const VkCompareOp dc = vk_compare_op(depth_flip ? mirrored_depth_func(depth_func(S.ds.depth_func ? S.ds.depth_func : NVN_DEPTH_FUNC_LESS))
+                                                        : depth_func(S.ds.depth_func ? S.ds.depth_func : NVN_DEPTH_FUNC_LESS));
+        const VkBool32 dbt = (have_depth && S.depth_bounds && device().features().depth_bounds) ? VK_TRUE : VK_FALSE;
+        if (!g_bound_dyn.depth_valid || dt != g_bound_dyn.depth_test) {
+            vkCmdSetDepthTestEnable(cb, dt);
+            g_bound_dyn.depth_test = dt;
+        }
+        if (!g_bound_dyn.depth_valid || dw != g_bound_dyn.depth_write) {
+            vkCmdSetDepthWriteEnable(cb, dw);
+            g_bound_dyn.depth_write = dw;
+        }
+        if (!g_bound_dyn.depth_valid || dc != g_bound_dyn.depth_compare) {
+            vkCmdSetDepthCompareOp(cb, dc);
+            g_bound_dyn.depth_compare = dc;
+        }
+        if (!g_bound_dyn.depth_valid || dbt != g_bound_dyn.depth_bounds_test) {
+            vkCmdSetDepthBoundsTestEnable(cb, dbt);
+            g_bound_dyn.depth_bounds_test = dbt;
+        }
+        g_bound_dyn.depth_valid = true;
+        if (dbt && (!g_bound_dyn.depth_bounds_valid || S.db_near != g_bound_dyn.db_near || S.db_far != g_bound_dyn.db_far)) {
+            vkCmdSetDepthBounds(cb, S.db_near, S.db_far);
+            g_bound_dyn.db_near = S.db_near;
+            g_bound_dyn.db_far = S.db_far;
+            g_bound_dyn.depth_bounds_valid = true;
+        }
     }
     if (dirty & kDynStencil) {
-        vkCmdSetStencilTestEnable(cb, P.has_stencil && S.ds.stencil_test && !stencil_off);
-        for (int f = 0; f < 2; ++f) {
-            const VkStencilFaceFlags face = f == 0 ? VK_STENCIL_FACE_FRONT_BIT : VK_STENCIL_FACE_BACK_BIT;
-            vkCmdSetStencilOp(cb, face, vk_stencil_op(S.ds.stencil_fail[f]), vk_stencil_op(S.ds.depth_pass[f]), vk_stencil_op(S.ds.depth_fail[f]),
-                              vk_compare_op(S.ds.stencil_func[f] ? S.ds.stencil_func[f] : NVN_STENCIL_FUNC_ALWAYS));
-            vkCmdSetStencilReference(cb, face, S.stencil_ref[f]);
-            vkCmdSetStencilCompareMask(cb, face, S.stencil_vmask[f]);
-            // A read-only depth target zeroes the stencil write mask, but that is Vulkan's rule for one image, not the
-            // console's: XC2 samples the depth and writes the stencil in the same pass. The layout choice above keeps the
-            // attachment read-write when this draw writes stencil, so the mask can stay (HANDOVER 20).
-            static const bool stencil_under_ro = nxrt::config_get_bool("nvn", "stencil_under_ro", true);
-            const bool can_write = !P.depth_ro || (stencil_under_ro && S.stencil_wmask[f]);
-            vkCmdSetStencilWriteMask(cb, face, can_write ? S.stencil_wmask[f] : 0u);
-            // [nvn] trace: what is actually submitted for the stencil, not what the game asked for. The light list is built by a
-            // REPLACE-64 mark followed by EQUAL-64 draws (HANDOVER 42.12); when the mark's write never lands, every gated draw
-            // afterwards is dropped and a rectangle of the 640x360 list stays empty.
-            if (g_trace)
-                TRACE("    stencil submitted face %d: enable %d (has_stencil %d, guest test %d, stencil_off %d) ref %u vmask %x wmask %x (can_write %d, depth_ro %d) "
-                      "ops fail %d pass %d depthfail %d func %d", f, P.has_stencil && S.ds.stencil_test && !stencil_off ? 1 : 0, P.has_stencil ? 1 : 0,
-                      S.ds.stencil_test ? 1 : 0, stencil_off ? 1 : 0, S.stencil_ref[f], S.stencil_vmask[f], can_write ? S.stencil_wmask[f] : 0u, can_write ? 1 : 0,
-                      P.depth_ro ? 1 : 0, static_cast<int>(vk_stencil_op(S.ds.stencil_fail[f])), static_cast<int>(vk_stencil_op(S.ds.depth_pass[f])),
-                      static_cast<int>(vk_stencil_op(S.ds.depth_fail[f])),
-                      static_cast<int>(vk_compare_op(S.ds.stencil_func[f] ? S.ds.stencil_func[f] : NVN_STENCIL_FUNC_ALWAYS)));
+        const VkBool32 st = (P.has_stencil && S.ds.stencil_test && !stencil_off) ? VK_TRUE : VK_FALSE;
+        if (!g_bound_dyn.stencil_test_valid || st != g_bound_dyn.stencil_test) {
+            vkCmdSetStencilTestEnable(cb, st);
+            g_bound_dyn.stencil_test = st;
+            g_bound_dyn.stencil_test_valid = true;
+        }
+        if (st || g_trace) {
+            for (int f = 0; f < 2; ++f) {
+                const VkStencilFaceFlags face = f == 0 ? VK_STENCIL_FACE_FRONT_BIT : VK_STENCIL_FACE_BACK_BIT;
+                const VkStencilOp sfail = vk_stencil_op(S.ds.stencil_fail[f]);
+                const VkStencilOp spass = vk_stencil_op(S.ds.depth_pass[f]);
+                const VkStencilOp sdfail = vk_stencil_op(S.ds.depth_fail[f]);
+                const VkCompareOp sfunc = vk_compare_op(S.ds.stencil_func[f] ? S.ds.stencil_func[f] : NVN_STENCIL_FUNC_ALWAYS);
+                // A read-only depth target zeroes the stencil write mask, but that is Vulkan's rule for one image, not the
+                // console's: XC2 samples the depth and writes the stencil in the same pass. The layout choice above keeps the
+                // attachment read-write when this draw writes stencil, so the mask can stay (HANDOVER 20).
+                static const bool stencil_under_ro = nxrt::config_get_bool("nvn", "stencil_under_ro", true);
+                const bool can_write = !P.depth_ro || (stencil_under_ro && S.stencil_wmask[f]);
+                const uint32_t swmask = can_write ? S.stencil_wmask[f] : 0u;
+                if (st) {
+                    if (!g_bound_dyn.stencil_face_valid[f] || sfail != g_bound_dyn.s_fail[f] || spass != g_bound_dyn.s_pass[f] ||
+                        sdfail != g_bound_dyn.s_dfail[f] || sfunc != g_bound_dyn.s_func[f]) {
+                        vkCmdSetStencilOp(cb, face, sfail, spass, sdfail, sfunc);
+                        g_bound_dyn.s_fail[f] = sfail;
+                        g_bound_dyn.s_pass[f] = spass;
+                        g_bound_dyn.s_dfail[f] = sdfail;
+                        g_bound_dyn.s_func[f] = sfunc;
+                    }
+                    if (!g_bound_dyn.stencil_face_valid[f] || S.stencil_ref[f] != g_bound_dyn.s_ref[f]) {
+                        vkCmdSetStencilReference(cb, face, S.stencil_ref[f]);
+                        g_bound_dyn.s_ref[f] = S.stencil_ref[f];
+                    }
+                    if (!g_bound_dyn.stencil_face_valid[f] || S.stencil_vmask[f] != g_bound_dyn.s_vmask[f]) {
+                        vkCmdSetStencilCompareMask(cb, face, S.stencil_vmask[f]);
+                        g_bound_dyn.s_vmask[f] = S.stencil_vmask[f];
+                    }
+                    if (!g_bound_dyn.stencil_face_valid[f] || swmask != g_bound_dyn.s_wmask[f]) {
+                        vkCmdSetStencilWriteMask(cb, face, swmask);
+                        g_bound_dyn.s_wmask[f] = swmask;
+                    }
+                    g_bound_dyn.stencil_face_valid[f] = true;
+                }
+                // [nvn] trace: what is actually submitted for the stencil, not what the game asked for. The light list is built by a
+                // REPLACE-64 mark followed by EQUAL-64 draws (HANDOVER 42.12); when the mark's write never lands, every gated draw
+                // afterwards is dropped and a rectangle of the 640x360 list stays empty.
+                if (g_trace)
+                    TRACE("    stencil submitted face %d: enable %d (has_stencil %d, guest test %d, stencil_off %d) ref %u vmask %x wmask %x (can_write %d, depth_ro %d) "
+                          "ops fail %d pass %d depthfail %d func %d", f, P.has_stencil && S.ds.stencil_test && !stencil_off ? 1 : 0, P.has_stencil ? 1 : 0,
+                          S.ds.stencil_test ? 1 : 0, stencil_off ? 1 : 0, S.stencil_ref[f], S.stencil_vmask[f], swmask, can_write ? 1 : 0,
+                          P.depth_ro ? 1 : 0, static_cast<int>(sfail), static_cast<int>(spass),
+                          static_cast<int>(sdfail), static_cast<int>(sfunc));
+            }
         }
     }
     if (dirty & kDynBias) {
         const int off = S.poly.offset_enables;
         const int mode = S.poly.polygon_mode;
-        const bool bias = (mode == NVN_POLYGON_MODE_FILL && (off & NVN_POLYGON_OFFSET_ENABLE_FILL)) ||
-                          (mode == NVN_POLYGON_MODE_LINE && (off & NVN_POLYGON_OFFSET_ENABLE_LINE)) ||
-                          (mode == NVN_POLYGON_MODE_POINT && (off & NVN_POLYGON_OFFSET_ENABLE_POINT));
-        vkCmdSetDepthBiasEnable(cb, bias);
-        const float clamp = device().features().depth_bias_clamp ? S.bias_clamp : 0.0f;
-        // When opted in via [nvn] depth_bias_force_unorm = 1 and supported, force UNORM depth-bias stepping (investigated for #44);
-        // left off by default because forcing FORCE_UNORM globally causes severe shadow-acne bands on RTX 40/50 GPUs (#51, #54, #39).
-        if (device().features().depth_bias_control_force_unorm && vkCmdSetDepthBias2EXT) {
-            VkDepthBiasRepresentationInfoEXT rep = {VK_STRUCTURE_TYPE_DEPTH_BIAS_REPRESENTATION_INFO_EXT};
-            rep.depthBiasRepresentation = VK_DEPTH_BIAS_REPRESENTATION_LEAST_REPRESENTABLE_VALUE_FORCE_UNORM_EXT;
-            rep.depthBiasExact = VK_FALSE;
-            VkDepthBiasInfoEXT info = {VK_STRUCTURE_TYPE_DEPTH_BIAS_INFO_EXT};
-            info.pNext = &rep;
-            info.depthBiasConstantFactor = S.bias_units;
-            info.depthBiasClamp = clamp;
-            info.depthBiasSlopeFactor = S.bias_factor;
-            vkCmdSetDepthBias2EXT(cb, &info);
-        } else {
-            vkCmdSetDepthBias(cb, S.bias_units, clamp, S.bias_factor);
+        const VkBool32 bias = ((mode == NVN_POLYGON_MODE_FILL && (off & NVN_POLYGON_OFFSET_ENABLE_FILL)) ||
+                               (mode == NVN_POLYGON_MODE_LINE && (off & NVN_POLYGON_OFFSET_ENABLE_LINE)) ||
+                               (mode == NVN_POLYGON_MODE_POINT && (off & NVN_POLYGON_OFFSET_ENABLE_POINT))) ? VK_TRUE : VK_FALSE;
+        if (!g_bound_dyn.bias_enable_valid || bias != g_bound_dyn.bias_enable) {
+            vkCmdSetDepthBiasEnable(cb, bias);
+            g_bound_dyn.bias_enable = bias;
+            g_bound_dyn.bias_enable_valid = true;
+        }
+        if (bias) {
+            const float clamp = device().features().depth_bias_clamp ? S.bias_clamp : 0.0f;
+            if (!g_bound_dyn.bias_vals_valid || S.bias_units != g_bound_dyn.bias_units || clamp != g_bound_dyn.bias_clamp || S.bias_factor != g_bound_dyn.bias_factor) {
+                // When opted in via [nvn] depth_bias_force_unorm = 1 and supported, force UNORM depth-bias stepping (investigated for #44);
+                // left off by default because forcing FORCE_UNORM globally causes severe shadow-acne bands on RTX 40/50 GPUs (#51, #54, #39).
+                if (device().features().depth_bias_control_force_unorm && vkCmdSetDepthBias2EXT) {
+                    VkDepthBiasRepresentationInfoEXT rep = {VK_STRUCTURE_TYPE_DEPTH_BIAS_REPRESENTATION_INFO_EXT};
+                    rep.depthBiasRepresentation = VK_DEPTH_BIAS_REPRESENTATION_LEAST_REPRESENTABLE_VALUE_FORCE_UNORM_EXT;
+                    rep.depthBiasExact = VK_FALSE;
+                    VkDepthBiasInfoEXT info = {VK_STRUCTURE_TYPE_DEPTH_BIAS_INFO_EXT};
+                    info.pNext = &rep;
+                    info.depthBiasConstantFactor = S.bias_units;
+                    info.depthBiasClamp = clamp;
+                    info.depthBiasSlopeFactor = S.bias_factor;
+                    vkCmdSetDepthBias2EXT(cb, &info);
+                } else {
+                    vkCmdSetDepthBias(cb, S.bias_units, clamp, S.bias_factor);
+                }
+                g_bound_dyn.bias_units = S.bias_units;
+                g_bound_dyn.bias_clamp = clamp;
+                g_bound_dyn.bias_factor = S.bias_factor;
+                g_bound_dyn.bias_vals_valid = true;
+            }
         }
     }
-    if (dirty & kDynBlend) vkCmdSetBlendConstants(cb, S.blend_color);
+    if (dirty & kDynBlend) {
+        if (!g_bound_dyn.blend_valid || std::memcmp(g_bound_dyn.blend_color, S.blend_color, sizeof(S.blend_color)) != 0) {
+            vkCmdSetBlendConstants(cb, S.blend_color);
+            std::memcpy(g_bound_dyn.blend_color, S.blend_color, sizeof(S.blend_color));
+            g_bound_dyn.blend_valid = true;
+        }
+    }
 }
 
 // ---- [nvn] earlyz: the two draws and their state (HANDOVER 42.22.2; the mechanism is described at the globals) --------------------
@@ -4353,6 +4519,8 @@ void earlyz_prepass_end(const ProgLayout& pl) {
     earlyz_depth_state(false);
     earlyz_stencil_state(false);
     bind_sets(pl, VK_PIPELINE_BIND_POINT_GRAPHICS);
+    g_bound_dyn.depth_valid = g_bound_dyn.depth_bounds_valid = false;
+    g_bound_dyn.stencil_test_valid = g_bound_dyn.stencil_face_valid[0] = g_bound_dyn.stencil_face_valid[1] = false;
     g_dirty |= kDynDepth | kDynStencil;   // the next draw sets its own depth/stencil again (set_dynamic_state's "previous" copies are stale)
     g_earlyz_pending = false;
     ++g_earlyz_draws;
@@ -4762,9 +4930,9 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
     }
     if (g_dirty & (kPipe | kDesc)) {
         const ShaderInfo* stages[6] = {vs, S.stage[kFragment], S.stage[kGeometry], tcs_now(), S.stage[kTessEval], nullptr};
-        // 64-entry direct-mapped render-thread cache (layouts live until pipeline_shutdown): avoids mutex + std::map on shader switches
+        // 1024-entry direct-mapped render-thread cache (layouts live until pipeline_shutdown): avoids mutex + std::map on shader switches
         struct PlSlot { const ShaderInfo* s[6] = {}; const ProgLayout* pl = nullptr; uint64_t gen = 0; };
-        constexpr size_t kPlSlots = 64;
+        constexpr size_t kPlSlots = 1024;
         static PlSlot pl_cache[kPlSlots];
         const uint64_t gen = prog_layout_gen();
         uint64_t h = reinterpret_cast<uintptr_t>(stages[0]) ^ (reinterpret_cast<uintptr_t>(stages[1]) * 0x9e3779b97f4a7c15ull) ^
@@ -5187,7 +5355,7 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
                                     (g_ubo_dirty_mask[3] & pl->ubo_mask[3]) |
                                     (g_ubo_dirty_mask[4] & pl->ubo_mask[4]) |
                                     (g_ubo_dirty_mask[5] & pl->ubo_mask[5]);
-        if (used_dirty != 0 || g_pushed0.cb != F->cb || g_pushed0.layout != pl->layout) {
+        if (used_dirty != 0 || g_pushed0.cb != F->cb || (g_pushed0.layout != pl->layout && !g_pushed0.compatible_with(*pl))) {
             ++g_rs.draws_ubo;
             const VkCommandBuffer cb0 = F->cb;
             PushSet0 push0;
@@ -5237,13 +5405,13 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
         }
         VkBuffer vbuf[16];
         VkDeviceSize voff[16], vsize[16], vstride[16];
-        bool vset[16] = {};
-        bool vchg[16] = {};
+        uint16_t vset_mask = 0;
+        uint16_t vchg_mask = 0;
         const uint16_t vb_dirty_mask = (g_dirty & kVb) ? ((g_dirty == kAllDirty) ? 0xFFFFu : g_vb_dirty_mask) : 0u;
         for (uint32_t i = 0; i < g_key_attr_count; ++i) {
             const uint32_t binding = g_key_binding[i];
-            if (binding >= 16 || vset[binding]) continue;
-            vset[binding] = true;
+            if (binding >= 16 || ((vset_mask >> binding) & 1u)) continue;
+            vset_mask |= static_cast<uint16_t>(1u << binding);
             BoundVbSlot& cur = g_bound_vb[binding];
             if (g_key_dummy_binding && binding == static_cast<uint32_t>(g_key_dummy_binding - 1)) {
                 vbuf[binding] = dummy_buffer();
@@ -5253,7 +5421,7 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
                 g_vb_safe_mask |= 1u << binding;
                 if (!cur.valid || cur.buf != vbuf[binding] || cur.off != voff[binding] || cur.size != vsize[binding] || cur.stride != vstride[binding]) {
                     cur = {vbuf[binding], voff[binding], vsize[binding], vstride[binding], 0, 0, true};
-                    vchg[binding] = true;
+                    vchg_mask |= static_cast<uint16_t>(1u << binding);
                 }
             } else {
                 const GState::Bind& vb = S.vtx[binding];
@@ -5269,20 +5437,22 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
                 else g_vb_safe_mask &= ~(1u << binding);
                 if (!cur.valid || cur.buf != vbuf[binding] || cur.off != voff[binding] || cur.size != vsize[binding] || cur.stride != vstride[binding]) {
                     cur = {vbuf[binding], voff[binding], vsize[binding], vstride[binding], vb.addr, vb.size, true};
-                    vchg[binding] = true;
+                    vchg_mask |= static_cast<uint16_t>(1u << binding);
                 } else {
                     cur.nvn_addr = vb.addr;
                     cur.nvn_size = vb.size;
                 }
             }
         }
-        for (uint32_t b = 0; b < 16;) {
-            if (!vchg[b]) { ++b; continue; }
-            uint32_t e = b + 1;
-            while (e < 16 && vchg[e]) ++e;
-            vkCmdBindVertexBuffers2(F->cb, b, e - b, vbuf + b, voff + b, vsize + b, vstride + b);
-            g_vb_bound_in_cb = true;
-            b = e;
+        if (vchg_mask) {
+            for (uint32_t b = 0; b < 16;) {
+                if (!((vchg_mask >> b) & 1u)) { ++b; continue; }
+                uint32_t e = b + 1;
+                while (e < 16 && ((vchg_mask >> e) & 1u)) ++e;
+                vkCmdBindVertexBuffers2(F->cb, b, e - b, vbuf + b, voff + b, vsize + b, vstride + b);
+                g_vb_bound_in_cb = true;
+                b = e;
+            }
         }
         if (!g_vb_bound_in_cb) {
             // the pipeline's vertex binding strides are dynamic: a command buffer that never bound a vertex buffer must still bind one
