@@ -956,25 +956,39 @@ void sweep_stale_pages(uint32_t now) {
     const auto t0 = std::chrono::steady_clock::now();
     uint64_t released = 0, scanned = 0, old = 0, valid = 0, used = 0;
     std::lock_guard<std::mutex> lk(g_cap_mu);      // a game-thread capture holds this while it names pages
-    for (Mirror* mp : g_mirrors) {
-        Mirror& m = *mp;
-        if (!m.ww || m.npages == 0) continue;
-        for (uint64_t p = 0; p < m.npages; ++p) {
-            ++scanned;
-            const uint32_t c = m.copied_at[static_cast<size_t>(p)];
-            if (!c || now - c <= age) continue;
-            ++old;
-            if (!page_valid(m, p)) continue;        // the CPU wrote it: already not valid
-            ++valid;
-            if (!bit_get(m.used, p)) continue;      // never read from the copy: the normal path already handles it
-            ++used;
-            mem::ww::release_written(m.ww, p);      // not armed, not valid, written: the next bind copies it once more
-            m.copied_at[static_cast<size_t>(p)] = 0;
-            bit_put(m.used, p, false);
-            ++released;
-            if (std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count() >= kSweepBudgetNs) break;
+    const size_t nm = g_mirrors.size();
+    if (!nm) return;
+    static size_t s_mi = 0;
+    static uint64_t s_pi = 0;
+    if (s_mi >= nm) { s_mi = 0; s_pi = 0; }
+    bool budget_hit = false;
+    for (size_t step = 0; step < nm && !budget_hit; ++step) {
+        Mirror& m = *g_mirrors[s_mi];
+        if (m.ww && m.npages > 0 && m.copied_at.size() >= m.npages) {
+            uint64_t p = s_pi < m.npages ? s_pi : 0;
+            for (; p < m.npages; ++p) {
+                ++scanned;
+                const uint32_t c = m.copied_at[static_cast<size_t>(p)];
+                if (!c || now - c <= age) continue;
+                ++old;
+                if (!page_valid(m, p)) continue;        // the CPU wrote it: already not valid
+                ++valid;
+                if (!bit_get(m.used, p)) continue;      // never read from the copy: the normal path already handles it
+                ++used;
+                mem::ww::release_written(m.ww, p);      // not armed, not valid, written: the next bind copies it once more
+                m.copied_at[static_cast<size_t>(p)] = 0;
+                bit_put(m.used, p, false);
+                ++released;
+                if (std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count() >= kSweepBudgetNs) {
+                    s_pi = p + 1;
+                    budget_hit = true;
+                    break;
+                }
+            }
+            if (budget_hit) break;
         }
-        if (std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count() >= kSweepBudgetNs) break;
+        s_mi = (s_mi + 1) % nm;
+        s_pi = 0;
     }
     if (released || std::getenv("NXRT_MIRROR_SWEEP_DIAG")) {
         NXLOG_I(kTag, "pool sweep: mirrors %zu, scanned %llu, older %llu, valid %llu, used %llu, released %llu (age %u presents)",
@@ -1244,7 +1258,10 @@ bool cap_ensure_slow(Mirror& m, uint64_t first, uint64_t last) {
         }
         any_copied = true;
         g_cap_first += static_cast<int64_t>(len);
+        const uint32_t now_p = presents_now();
+        const uint32_t stamp = now_p ? now_p : 1;
         for (uint64_t i = p; i < q; ++i) {   // diag: [nvn] mirror_capture reuses `used` as "was in the copy once", st_* as page counts
+            m.copied_at[static_cast<size_t>(i)] = stamp;
             if (bit_get(m.used, i)) { g_cap_again += static_cast<int64_t>(kPageBytes); ++m.st_copied; }
             else { bit_put(m.used, i, true); ++m.st_written; }
         }
@@ -1632,9 +1649,10 @@ void mirror_capture_begin(Frame& f) {
         for (const CapRun& r : cap->runs) {
             if (r.m != last) { last = r.m; alive = mirror_alive(r.m, r.id) && mirror_has_any_chunk(*r.m); if (alive) excl_for(r.m, cap->done, excl); }
             if (!alive) continue;
-            if (track_cpu_wr) {
-                const uint64_t p0 = r.lo / kPageBytes, p1 = std::min<uint64_t>((r.hi + kPageBytes - 1) / kPageBytes, r.m->npages);
-                for (uint64_t p = p0; p < p1; ++p) r.m->cpu_wr_at[static_cast<size_t>(p)] = cpu_stamp;
+            const uint64_t p0 = r.lo / kPageBytes, p1 = std::min<uint64_t>((r.hi + kPageBytes - 1) / kPageBytes, r.m->npages);
+            for (uint64_t p = p0; p < p1; ++p) {
+                r.m->copied_at[static_cast<size_t>(p)] = cpu_stamp;
+                if (track_cpu_wr) r.m->cpu_wr_at[static_cast<size_t>(p)] = cpu_stamp;
             }
             cap_put(f.cb, barrier, *r.m, r.a->buf.buffer, r.src, r.lo, r.hi, excl);
             g_cap_poll += static_cast<int64_t>(r.hi - r.lo);
@@ -1676,8 +1694,10 @@ void mirror_capture_begin(Frame& f) {
                 continue;
             }
             std::memcpy(u.ptr, m.pg->base + lo, static_cast<size_t>(hi - lo));
-            if (track_cpu_wr) {
-                for (size_t k = i; k < j; ++k) m.cpu_wr_at[static_cast<size_t>(pages[k])] = cpu_stamp;
+            for (size_t k = i; k < j; ++k) {
+                const size_t pk = static_cast<size_t>(pages[k]);
+                m.copied_at[pk] = cpu_stamp;
+                if (track_cpu_wr) m.cpu_wr_at[pk] = cpu_stamp;
             }
             g_cap_poll += static_cast<int64_t>(hi - lo);
             cap_put(f.cb, barrier, m, u.buffer, u.offset, lo, hi, excl);
