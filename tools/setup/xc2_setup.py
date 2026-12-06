@@ -1850,7 +1850,7 @@ def step_link_package(r, repo, install, zig, rtlib, jobs):
     rsp = obj / "objects.rsp"
     if not r.dry:
         obj.mkdir(parents=True, exist_ok=True)
-        rsp.write_text("".join('"%s"\n' % o for o in objs), encoding="ascii")
+        rsp.write_text("".join('"%s"\n' % o for o in objs), encoding="utf-8")
     # Skip generating xc2_boot.pdb (469 MB) since sweep_leftovers deletes it right after link.
     argv = ([str(zig), "c++", "-target", "x86_64-windows-gnu", "-O1", "-w", "-fno-exceptions", "-fno-rtti",
              "-Wl,--strip-debug", "-DXC2_MODULES_7", "@" + str(rsp), str(stub),
