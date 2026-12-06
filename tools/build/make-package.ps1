@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+﻿# SPDX-License-Identifier: GPL-3.0-or-later
 # Assembles the portable tree: the launcher, the runtime as a DLL, and the two tools that compile the lifted code, so
 # a player unpacks it and needs nothing installed - no MSVC, no Windows SDK, no Python, no .NET, no Zig.
 #
@@ -260,9 +260,9 @@ try {
     $selfObj = Join-Path $crtTmp 'self_check.o'
     $selfExe = Join-Path $crtTmp 'self_check.exe'
     $selfRsp = Join-Path $crtTmp 'self_check.rsp'
-    & $zigPkg -cc1 -triple x86_64-w64-windows-gnu -x c++ -O1 -w -std=c++20 -fno-rtti -relaxed-aliasing -ffp-contract=off -fno-threadsafe-statics -fgnuc-version=4.2.1 -target-cpu x86-64 -D__MINGW32__ -D__MINGW64__ -D_WIN32 -D_WIN64 -D_UCRT -D__USE_MINGW_ANSI_STDIO=0 -D_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS -D_LIBCPP_HARDENING_MODE_DEFAULT=_LIBCPP_HARDENING_MODE_NONE -D_LIBCPP_ASSERTION_SEMANTIC_DEFAULT=_LIBCPP_ASSERTION_SEMANTIC_IGNORE -D_LIBCPP_HAS_NO_LIBRARY_ALIGNED_ALLOCATION -D_LIBCPP_ABI_VERSION=1 -D_LIBCPP_ABI_NAMESPACE=__1 -internal-isystem (Join-Path $zigLibPkg 'libcxx\include') -internal-isystem (Join-Path $zigLibPkg 'libcxxabi\include') -internal-isystem (Join-Path $zigLibPkg 'include') -internal-isystem (Join-Path $zigLibPkg 'libc\include\any-windows-any') -emit-obj -o $selfObj $dummyCpp
+    & $zigPkg -cc1 -triple x86_64-w64-windows-gnu -x c++ -O1 -w -std=c++20 -fno-rtti -relaxed-aliasing -ffp-contract=off -fno-threadsafe-statics '-fgnuc-version=4.2.1' -target-cpu x86-64 -D__MINGW32__ -D__MINGW64__ -D_WIN32 -D_WIN64 -D_UCRT -D__USE_MINGW_ANSI_STDIO=0 -D_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS -D_LIBCPP_HARDENING_MODE_DEFAULT=_LIBCPP_HARDENING_MODE_NONE -D_LIBCPP_ASSERTION_SEMANTIC_DEFAULT=_LIBCPP_ASSERTION_SEMANTIC_IGNORE -D_LIBCPP_HAS_NO_LIBRARY_ALIGNED_ALLOCATION -D_LIBCPP_ABI_VERSION=1 -D_LIBCPP_ABI_NAMESPACE=__1 -internal-isystem (Join-Path $zigLibPkg 'libcxx\include') -internal-isystem (Join-Path $zigLibPkg 'libcxxabi\include') -internal-isystem (Join-Path $zigLibPkg 'include') -internal-isystem (Join-Path $zigLibPkg 'libc\include\any-windows-any') -emit-obj -o $selfObj $dummyCpp
     if ($LASTEXITCODE -ne 0) { throw ("zig -cc1 self-check compile failed ($LASTEXITCODE)") }
-    (@($selfObj) + $crtObjs + $crtLibs | ForEach-Object { '"' + ($_ -replace '\\', '/') + '"' }) | Set-Content -LiteralPath $selfRsp -Encoding ascii
+    (@($selfObj) + $crtObjs + $crtLibs | ForEach-Object { '"' + ($_ -replace '\\', '/') + '"' }) | Set-Content -LiteralPath $selfRsp -Encoding utf8NoBOM
     & $zigPkg lld-link -lldmingw /NOLOGO /MACHINE:X64 /SUBSYSTEM:CONSOLE /ENTRY:mainCRTStartup /HIGHENTROPYVA:NO /STACK:0x800000 /OPT:REF /OPT:ICF "/OUT:$selfExe" "@$selfRsp"
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $selfExe)) { throw ("zig lld-link self-check against $crtOut failed ($LASTEXITCODE)") }
     $crtCount = $crtObjs.Count + $crtLibs.Count
