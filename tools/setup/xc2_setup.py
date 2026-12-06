@@ -1767,6 +1767,7 @@ def _cc1_base_flags(zig, cpu_var):
     return [
         str(zig), "-cc1",
         "-triple", "x86_64-w64-windows-gnu",
+        "-x", "c++",
         "-O1", "-w", "-std=c++20", "-fno-rtti",
         "-relaxed-aliasing", "-ffp-contract=off", "-fno-threadsafe-statics",
         "-DNX_INLINE_INDIRECT",

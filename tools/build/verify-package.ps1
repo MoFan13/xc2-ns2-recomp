@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Check a package tree, or an install made from it, against the layout the release promises.
 #
 #   pwsh tools\build\verify-package.ps1 -Path D:\dist\xc2-package-0.1.3

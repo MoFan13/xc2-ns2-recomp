@@ -80,6 +80,8 @@ class WineLinkFallbackTest(unittest.TestCase):
     def test_cc1_base_flags_cpu_features_and_isystem(self):
         fma_flags = self.setup._cc1_base_flags(self.zig, "x86_64+cx16+fma")
         self.assertIn("-cc1", fma_flags)
+        self.assertIn("-x", fma_flags)
+        self.assertIn("c++", fma_flags)
         self.assertIn("x86_64-w64-windows-gnu", fma_flags)
         self.assertIn("-DNX_INLINE_INDIRECT", fma_flags)
         self.assertIn("+cx16", fma_flags)
