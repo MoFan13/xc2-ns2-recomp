@@ -2092,6 +2092,62 @@ static void arm_native_res(uint64_t main_base) {
             c->v[0].f[0] = (std::min)(1.0f, static_cast<float>(g_nat_w) / denom);
         });
     }
+    // Scale & sharpen separable hexagonal DoF bokeh above 720p (#195). At rt_w > 640 (e.g. 1280x720 half-res at
+    // 1440p), XC2's default 6-tap mode leaves sparse grid gaps and native_res=2's [x8+2344] scale inflates diameter.
+    // Activating XC2's built-in 12-tap path ([x21+538]=1) halves tap step, and in mode=2 scaling DofPixel ([x21+544])
+    // by 640/rt_w restores the 720p physical bokeh size.
+    struct DofBokehSaved {
+        uint64_t param_addr = 0;
+        uint8_t orig_hlv = 0;
+        float orig_pixel = 0.0f;
+        bool active = false;
+    };
+    static thread_local DofBokehSaved g_dof_saved;
+    nxrt::hook_add_entry(main_base + 0x859f80, [](::Ctx* c, uint64_t, void*) -> int {
+        static std::atomic<bool> logged{false};
+        const uint64_t dof_obj = c->x[0];
+        if (!dof_obj || !nxrt::mem::is_mapped(dof_obj, 32)) return 0;
+        uint64_t render_ctx = 0, rt_ptr = 0;
+        std::memcpy(&render_ctx, reinterpret_cast<const void*>(dof_obj + 0), 8);
+        std::memcpy(&rt_ptr, reinterpret_cast<const void*>(dof_obj + 24), 8);
+        if (!ctx_is_main_view(render_ctx) || !rt_ptr || !nxrt::mem::is_mapped(rt_ptr + 172, 8)) return 0;
+        uint32_t rt_w = 0, rt_h = 0;
+        std::memcpy(&rt_w, reinterpret_cast<const void*>(rt_ptr + 172), 4);
+        std::memcpy(&rt_h, reinterpret_cast<const void*>(rt_ptr + 176), 4);
+        if (rt_w <= 640) return 0;
+        if (!nxrt::mem::is_mapped(render_ctx + 7508, 4)) return 0;
+        int32_t slot = -1;
+        std::memcpy(&slot, reinterpret_cast<const void*>(render_ctx + 7508), 4);
+        if (slot < 0 || slot >= 8 || !nxrt::mem::is_mapped(render_ctx + (static_cast<uint64_t>(slot) << 3) + 288, 8)) return 0;
+        uint64_t x21 = 0;
+        std::memcpy(&x21, reinterpret_cast<const void*>(render_ctx + (static_cast<uint64_t>(slot) << 3) + 288), 8);
+        if (!x21 || !nxrt::mem::is_mapped(x21 + 538, 16)) return 0;
+        uint8_t orig_hlv = 0;
+        float orig_pixel = 0.0f;
+        std::memcpy(&orig_hlv, reinterpret_cast<const void*>(x21 + 538), 1);
+        std::memcpy(&orig_pixel, reinterpret_cast<const void*>(x21 + 544), 4);
+        g_dof_saved = {x21, orig_hlv, orig_pixel, true};
+        const uint8_t one = 1;
+        std::memcpy(reinterpret_cast<void*>(x21 + 538), &one, 1);
+        float new_pixel = orig_pixel;
+        if (g_nat_mode == 2) {
+            new_pixel = orig_pixel * (640.0f / static_cast<float>(rt_w));
+            std::memcpy(reinterpret_cast<void*>(x21 + 544), &new_pixel, 4);
+        }
+        if (!logged.exchange(true, std::memory_order_relaxed)) {
+            NXLOG_I("xc2", "native_res: dof bokeh fix active (rt=%ux%u, hlv=%u->1, pixel=%.2f->%.2f)",
+                    rt_w, rt_h, static_cast<unsigned>(orig_hlv), orig_pixel, new_pixel);
+        }
+        return 0;
+    });
+    nxrt::hook_add_entry(main_base + 0x85a830, [](::Ctx*, uint64_t, void*) -> int {
+        if (g_dof_saved.active) {
+            std::memcpy(reinterpret_cast<void*>(g_dof_saved.param_addr + 538), &g_dof_saved.orig_hlv, 1);
+            std::memcpy(reinterpret_cast<void*>(g_dof_saved.param_addr + 544), &g_dof_saved.orig_pixel, 4);
+            g_dof_saved.active = false;
+        }
+        return 0;
+    });
     if (ri.from_quality) {
         NXLOG_I("xc2", "native_res: armed mode %lld from [upscale] render_quality=%s (target %dx%d, res_class %lld)",
                 static_cast<long long>(mode), ri.quality_key, g_nat_w, g_nat_h, static_cast<long long>(rcls));
