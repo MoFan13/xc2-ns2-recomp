@@ -2420,7 +2420,17 @@ def step_shaders_package(r, repo, install, py, jobs):
             r.log("  extracting paired shader programs list for pipeline prewarming...")
             r.run([str(py), str(ext_tool), "--ard", str(ard), "--tsv", str(tsv),
                    "--programs", str(programs), "--programs-only", "--jobs", str(n)], cwd=repo)
-    note = prefill_package(r, repo, install, py, harness, spirv, jobs=jobs)
+    cached = len(list(spirv.glob("*.spv")))
+    skip_prefill, complete_at = prefill_gate(cached, manifest)
+    if skip_prefill:
+        # Nothing is missing, so a run here would spend the 40 s cap naming no block and be killed (issue #205).
+        note = ""
+        r.log("  prefill: %d shader(s) in the cache, at or above the complete %d; nothing to collect"
+              % (cached, complete_at))
+        if not r.dry:
+            prefilled.write_text("%d in the cache: nothing was missing\n" % cached, encoding="utf-8")
+    else:
+        note = prefill_package(r, repo, install, py, harness, spirv, jobs=jobs)
     r.log("  %d shader(s) in the cache" % len(list(spirv.glob("*.spv"))))
     if not prefilled.is_file():
         note = note or "the headless prefill named no block; the cache has the archive's share only"
@@ -2431,6 +2441,7 @@ def step_shaders_package(r, repo, install, py, jobs):
         return r.end_step("shaders", started, False, note)
     manifest["shaders"] = want_shaders
     manifest["prefill"] = want_prefill
+    manifest["shader_count"] = len(list(spirv.glob("*.spv")))   # what "complete" means on this install (issue #205)
     save_install_manifest(install, manifest, dry=r.dry)
     if not r.dry and sig is not None:
         prefill_stamp.parent.mkdir(parents=True, exist_ok=True)
@@ -2557,6 +2568,30 @@ def prefill_stderr_reason(path):
         if line:
             return line[:200]
     return ""
+
+
+COMPLETE_SHADER_CACHE = 12137   # 3.0.1: 12,132 blocks in bf2.ard + the 5 the game builds at run time (AGENTS.md)
+
+
+def complete_shader_count(manifest):
+    """The cache size this install was last seen complete at, or the documented one for an older install."""
+    try:
+        seen = int(manifest.get("shader_count") or 0)
+    except (TypeError, ValueError):
+        seen = 0
+    return seen if seen > 0 else COMPLETE_SHADER_CACHE
+
+
+def prefill_gate(cached, manifest):
+    """(skip, complete_at) for the headless prefill.
+
+    The pass exists to collect the blocks no file contains (5 in 3.0.1). On a cache that already holds them it
+    starts, prepares every program, then names nothing for the rest of the 40 s cap and is killed - and the step
+    reported that as "the run stopped 3.1 s in" for a cache that was complete (issue #205, 2026-12-07). The number
+    to compare against is the one this install's own successful run recorded, so a cache that shrank still runs.
+    """
+    complete_at = complete_shader_count(manifest)
+    return cached >= complete_at, complete_at
 
 
 # Give cold driver pipeline builds time to finish before ending discovery.
