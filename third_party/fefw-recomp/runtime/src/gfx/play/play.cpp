@@ -324,6 +324,11 @@ struct G {
     // the external frame boundary (frame_boundary_tick), which is the only frame clock a game without a frame_update
     // site has: one tick per presented frame, and the time it ran
     std::atomic<uint64_t> boundary_frames{0}, boundary_ns{0};
+
+    // game-module live output resolution / ultrawide / render-quality hooks
+    std::mutex live_res_mu;
+    LiveResolutionCallback live_res_cb;
+    LiveResolutionQuery live_res_query;
 };
 
 SelfTestHost* selftest_host();      // defined after the settings page host
@@ -383,6 +388,21 @@ void publish_live_mouse_config(const MouseSettings& m) {
     st.mouse_cfg_camera_capture.store(m.camera_capture, std::memory_order_relaxed);
 }
 
+bool resolve_target_output_dims(const std::string& out_res, int* out_w, int* out_h) {
+    int ow = 0, oh = 0;
+    if (!out_res.empty()) {
+        if (std::sscanf(out_res.c_str(), "%dx%d", &ow, &oh) != 2) return false;
+    } else {
+        G& st = g();
+        if (!st.window) return false;
+        platform::pixel_size(&ow, &oh);
+    }
+    if (ow < 1280 || oh < 720 || ow > 7680 || oh > 4320) return false;
+    if (out_w) *out_w = ow;
+    if (out_h) *out_h = oh;
+    return true;
+}
+
 // The F1 render quality: the upscaler's input as a share of the output height (table in nxrt/render_quality.h).
 }  // namespace
 
@@ -391,7 +411,65 @@ int render_output_height() {
     const std::string am = config_get_str("am", "resolution", "");
     const size_t x = am.find_first_of("xX");
     const int h = x == std::string::npos ? 0 : std::atoi(am.c_str() + x + 1);
-    return h >= 720 && h <= 4320 ? h : 1080;
+    if (h >= 720 && h <= 4320) return h;
+    int ow = 0, oh = 0;
+    if (resolve_target_output_dims("", &ow, &oh)) return oh;
+    return 1080;
+}
+
+bool resolve_live_output_height(const std::string& out_res, int* out_h) {
+    if (!nvn::render_quality_live_supported()) return false;
+    int ow = 0, oh = 0;
+    if (!resolve_target_output_dims(out_res, &ow, &oh)) return false;
+    if (ow > 3840 || oh > 2160) return false;
+    const double asp = static_cast<double>(ow) / static_cast<double>(oh);
+    if (std::fabs(asp - (16.0 / 9.0)) > 0.03) return false;
+    if (out_h) *out_h = oh;
+    return true;
+}
+
+bool can_apply_resolution_live(const std::string& out_res, int res_preset, const std::string& ultrawide) {
+    const int rq_idx = std::clamp(res_preset, 0, kRenderQualityCount - 1);
+    const RenderQuality& rq = kRenderQuality[rq_idx];
+    if (rq.share <= 0.0) return false;
+    LiveResolutionQuery q;
+    {
+        G& st = g();
+        std::lock_guard<std::mutex> lk(st.live_res_mu);
+        q = st.live_res_query;
+    }
+    if (q) {
+        int ow = 0, oh = 0;
+        if (!resolve_target_output_dims(out_res, &ow, &oh)) return false;
+        return q(ow, oh, rq.key, ultrawide != "off");
+    }
+    return resolve_live_output_height(out_res);
+}
+
+void resolve_preview_output_size(const std::string& out_res, const std::string& ultrawide, int* out_w, int* out_h) {
+    int ow = 0, oh = 0;
+    if (!resolve_target_output_dims(out_res, &ow, &oh)) {
+        oh = render_output_height();
+        ow = oh * 16 / 9;
+    }
+    const double asp = static_cast<double>(ow) / static_cast<double>(oh);
+    const bool is_non_16_9 = (asp > 1.85 || asp < 1.72);
+    if (is_non_16_9 && ultrawide != "off") {
+        double tw = static_cast<double>(ow);
+        double th = static_cast<double>(oh);
+        if (tw > 3840.0) { th *= 3840.0 / tw; tw = 3840.0; }
+        if (th > 2160.0) { tw *= 2160.0 / th; th = 2160.0; }
+        ow = std::clamp<int>((static_cast<int>(std::llround(tw)) + 8) & ~15, 640, 3840);
+        oh = std::clamp<int>((static_cast<int>(std::llround(th)) + 4) & ~7, 360, 2160);
+    } else {
+        int h16 = oh;
+        if (asp < 1.72) h16 = static_cast<int>(std::llround(static_cast<double>(ow) * 9.0 / 16.0));
+        h16 = std::clamp(h16, 720, 2160);
+        ow = h16 * 16 / 9;
+        oh = h16;
+    }
+    if (out_w) *out_w = ow;
+    if (out_h) *out_h = oh;
 }
 
 namespace {
@@ -468,7 +546,42 @@ void apply_game3d_settings(const Game3dSettings& old_g, const Game3dSettings& g3
         if (!config_write("nvn", "mirror_capture", g3d.capture, &err)) NXLOG_W(kTag, "cannot persist [nvn] mirror_capture to nxrt.ini: %s", err.c_str());
         else NXLOG_I(kTag, "mirror_capture -> %s saved to nxrt.ini (takes effect on restart)", g3d.capture.c_str());
     }
-    if (g3d.out_res != old_g.out_res) {   // the output resolution: what the game is told its TV is (and initial window size)
+    const bool out_changed = (g3d.out_res != old_g.out_res);
+    const bool rq_changed = (g3d.res_preset != old_g.res_preset);
+    const bool uw_changed = (g3d.ultrawide != old_g.ultrawide);
+    const int rq_idx = std::clamp(g3d.res_preset, 0, kRenderQualityCount - 1);
+    const RenderQuality& rq = kRenderQuality[rq_idx];
+    bool applied_out_live = false;
+    bool applied_uw_live = false;
+    bool applied_rq_live = false;
+    LiveResolutionCallback live_cb;
+    {
+        G& st = g();
+        std::lock_guard<std::mutex> lk(st.live_res_mu);
+        live_cb = st.live_res_cb;
+    }
+    if (live_cb) {
+        if ((out_changed || rq_changed || uw_changed) && rq.share > 0.0) {
+            int ow = 0, oh = 0;
+            if (resolve_target_output_dims(g3d.out_res, &ow, &oh) && live_cb(ow, oh, rq.key, g3d.ultrawide != "off")) {
+                applied_out_live = out_changed;
+                applied_uw_live = uw_changed;
+                applied_rq_live = rq_changed;
+            }
+        }
+    } else {
+        int live_out_h = 0;
+        const bool out_live_ok = out_changed && rq.share > 0.0 && resolve_live_output_height(g3d.out_res, &live_out_h);
+        const bool rq_live_ok = rq_changed && rq.share > 0.0 && nvn::render_quality_live_supported();
+        if (out_live_ok) {
+            applied_out_live = nvn::set_render_quality_live(live_out_h, rq.key);
+            applied_rq_live = applied_out_live && rq_changed;
+        } else if (rq_live_ok) {
+            // Apply render quality live at the currently active output height even if the newly saved out_res is non-16:9 (restart).
+            applied_rq_live = nvn::set_render_quality_live(0, rq.key);
+        }
+    }
+    if (out_changed) {   // the output resolution: what the game is told its TV is (and initial window size)
         std::string err;
         const bool ok_am = config_write("am", "resolution", g3d.out_res, &err);
         int ow = 0, oh = 0;
@@ -480,19 +593,19 @@ void apply_game3d_settings(const Game3dSettings& old_g, const Game3dSettings& g3
             config_write("gfx", "window_height", "0", &err);
         }
         if (!ok_am) NXLOG_W(kTag, "cannot persist [am] resolution to nxrt.ini: %s", err.c_str());
-        else NXLOG_I(kTag, "output resolution -> %s saved to nxrt.ini (takes effect on restart)",
-                     g3d.out_res.empty() ? "auto" : g3d.out_res.c_str());
+        else NXLOG_I(kTag, "output resolution -> %s saved to nxrt.ini (%s)",
+                     g3d.out_res.empty() ? "auto" : g3d.out_res.c_str(),
+                     applied_out_live ? "applied live" : "takes effect on restart");
     }
-    if (g3d.ultrawide != old_g.ultrawide) {
+    if (uw_changed) {
         std::string err;
         if (!config_write("xc2", "ultrawide", g3d.ultrawide, &err)) NXLOG_W(kTag, "cannot persist [xc2] ultrawide to nxrt.ini: %s", err.c_str());
-        else NXLOG_I(kTag, "ultrawide -> %s saved to nxrt.ini (takes effect on restart)", g3d.ultrawide.c_str());
+        else NXLOG_I(kTag, "ultrawide -> %s saved to nxrt.ini (%s)", g3d.ultrawide.c_str(),
+                     applied_uw_live ? "applied live" : "takes effect on restart");
     }
     // The mode is stored as intent: the runtime derives the scales and the lock from it and [am] resolution at start-up
     // (nxrt/render_quality.h), so changing the output resolution here or in the launcher cannot leave the scales of another output.
-    if (g3d.res_preset != old_g.res_preset) {
-        const int idx = std::clamp(g3d.res_preset, 0, kRenderQualityCount - 1);
-        const RenderQuality& rq = kRenderQuality[idx];
+    if (rq_changed) {
         std::string err;
         // Preserve an explicit [xc2] native_res > 0 for fixed render quality presets: xc2_boot scales native_res=2
         // from [upscale] render_quality and disables NVN attachment scaling via game_handles_render_quality, so the
@@ -502,7 +615,8 @@ void apply_game3d_settings(const Game3dSettings& old_g, const Game3dSettings& g3
             ok = config_write("xc2", "native_res", "0", &err) && config_write("xc2", "res_class", "0", &err);
         }
         if (!ok) NXLOG_W(kTag, "cannot persist the 3D render quality to nxrt.ini: %s", err.c_str());
-        else NXLOG_I(kTag, "3D render quality -> %s saved to nxrt.ini (takes effect on restart)", rq.key);
+        else NXLOG_I(kTag, "3D render quality -> %s saved to nxrt.ini (%s)", rq.key,
+                     applied_rq_live ? "applied live" : "takes effect on restart");
     }
 }
 
@@ -1682,6 +1796,11 @@ void stop() {
         save_settings(st.path, st.settings, &err);
         st.dirty = false;
     }
+    {
+        std::lock_guard<std::mutex> lk(st.live_res_mu);
+        st.live_res_cb = {};
+        st.live_res_query = {};
+    }
     st.limiter.set_pre_frame_hook(nullptr, nullptr);
     st.started = false;
 }
@@ -1858,6 +1977,24 @@ uint64_t note_external_pad(uint64_t buttons, int lx, int ly, int rx, int ry) {
     st.ext_pad_ry.store(ry, std::memory_order_relaxed);
     st.ext_pad_active.store(true, std::memory_order_release);
     return st.ext_menu_mask.load(std::memory_order_relaxed);
+}
+
+void set_live_resolution_callback(LiveResolutionCallback cb) {
+    G& st = g();
+    std::lock_guard<std::mutex> lk(st.live_res_mu);
+    st.live_res_cb = std::move(cb);
+}
+
+bool has_live_resolution_callback() {
+    G& st = g();
+    std::lock_guard<std::mutex> lk(st.live_res_mu);
+    return static_cast<bool>(st.live_res_cb);
+}
+
+void set_live_resolution_query(LiveResolutionQuery q) {
+    G& st = g();
+    std::lock_guard<std::mutex> lk(st.live_res_mu);
+    st.live_res_query = std::move(q);
 }
 
 void frame_boundary_tick() {
