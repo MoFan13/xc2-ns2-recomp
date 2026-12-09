@@ -1808,6 +1808,7 @@ struct Xc2LiveResState {
     std::mutex req_mu;
     std::atomic<bool> has_pending{false};
     Phase phase = Phase::Idle;
+    std::chrono::steady_clock::time_point patha_started{};   // when the Path B -> Path A return began (handshake settle)
     uint64_t wait_nvn_epoch = 0;
     int32_t req_uw_w = 0, req_uw_h = 0;
     int32_t req_nat_w = 0, req_nat_h = 0;
@@ -1968,6 +1969,7 @@ static void xc2_tick_live_res_on_guest() {
         g_xc2_live_res.rcls.store(1, std::memory_order_relaxed);
         g_xc2_live_res.effective_rcls.store(0, std::memory_order_relaxed);
         g_xc2_live_res.nat_mode.store(0, std::memory_order_release);
+        g_xc2_live_res.patha_started = std::chrono::steady_clock::now();
         g_xc2_live_res.phase = Xc2LiveResState::Phase::WaitGuestRebuildForPathA;
         NXLOG_I("xc2", "live_res: returning to 16:9 Path A (%dp, quality=%s), waiting for guest rt_rebuild",
                 g_xc2_live_res.req_pathA_h, g_xc2_live_res.req_quality_key.c_str());
@@ -2075,10 +2077,16 @@ static void arm_native_res(uint64_t main_base) {
                         g_xc2_live_res.has_pending.load(std::memory_order_acquire)) {
                         std::lock_guard<std::mutex> lk(g_xc2_live_res.req_mu);
                         if (g_xc2_live_res.phase == Xc2LiveResState::Phase::WaitGuestRebuildForPathA) {
+                            // The dims seen here can be the pre-switch values for one frame (the old ones satisfy the same
+                            // test), so give the guest a moment to really finish its rebuild before arming the live
+                            // scaling. Measured 2026-12-09: arming 30 us after the request black-screened the 3D layer.
+                            const auto settle = std::chrono::steady_clock::now() - g_xc2_live_res.patha_started;
+                            if (settle < std::chrono::milliseconds(50)) return 0;
                             nxrt::nvn::set_render_quality_live(g_xc2_live_res.req_pathA_h, g_xc2_live_res.req_quality_key.c_str());
                             g_xc2_live_res.phase = Xc2LiveResState::Phase::Idle;
                             g_xc2_live_res.has_pending.store(false, std::memory_order_release);
-                            NXLOG_I("xc2", "live_res: guest 16:9 rt_rebuild complete, armed NVN %dp (%s)",
+                            NXLOG_I("xc2", "live_res: guest 16:9 rt_rebuild complete after %lld ms, armed NVN %dp (%s)",
+                                    static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(settle).count()),
                                     g_xc2_live_res.req_pathA_h, g_xc2_live_res.req_quality_key.c_str());
                         }
                     }
