@@ -627,6 +627,7 @@ private:
             size_t victim = 0;
             for (size_t i = 1; i < slots_.size(); ++i)
                 if (slots_[i].used < slots_[victim].used) victim = i;
+            if (dev_) dev_->wait_idle();
             if (slots_[victim].ctx) destroy_(&slots_[victim].ctx, nullptr);
             slots_.erase(slots_.begin() + static_cast<long>(victim));
         }
