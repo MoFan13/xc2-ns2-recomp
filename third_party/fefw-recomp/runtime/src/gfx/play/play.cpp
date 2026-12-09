@@ -1263,7 +1263,10 @@ int update_hook(::Ctx*, uint64_t, void*) {
     st.overlay_was_visible = overlay_visible;
 
     if (st.window) {
-        platform::set_text_input(st.overlay && st.overlay->keyboard_open());   // typed text for the on-screen keyboard only
+        // Typed text for the on-screen keyboard and the navigator picker's search box: the picker wants
+        // SDL_EVENT_TEXT_INPUT too, and without it its box showed a caret that never received a character
+        // (issue #211). Overlay::toggle_picker does not touch text input any more; this loop owns it.
+        platform::set_text_input(st.overlay && (st.overlay->keyboard_open() || st.overlay->picker_open()));
         const bool want = st.capture_mouse && platform::focused() && !platform::minimized() && !overlay_visible && playing &&
                           st.capture_state.load() == 0 && !hid::jc2_mouse_wants_pointer() &&
                           !g_external_mouse.load(std::memory_order_relaxed);
@@ -1373,7 +1376,9 @@ void keyboard_service() {
     apply_pending_settings(now);
     apply_unfocused_mute();
     if (st.window) {
-        if (swkbd) {
+        // The navigator picker types as well; it is not the software keyboard, so it used to be switched off here
+        // one pump after Overlay::toggle_picker had switched it on (issue #211).
+        if (swkbd || (st.overlay && st.overlay->picker_open())) {
             platform::set_text_input(true);
             if (platform::relative_mouse()) platform::set_relative_mouse(false);
             platform::set_cursor_visible(true);

@@ -599,6 +599,9 @@ void set_cursor_visible(bool on) {
 void set_text_input(bool on) {
     if (!g_window || SDL_TextInputActive(g_window) == on) return;
     if (!(on ? SDL_StartTextInput(g_window) : SDL_StopTextInput(g_window))) NXLOG_W(kTag, "set_text_input(%d) failed: %s", on ? 1 : 0, SDL_GetError());
+    // One line per change: when the navigator picker used to lose its text input, the cause was a stop the next
+    // frame, and a log that names the wins and losses makes that visible (issue #211).
+    else NXLOG_I(kTag, "text input %s", on ? "on" : "off");
 }
 
 bool relative_mouse_is_raw() {
