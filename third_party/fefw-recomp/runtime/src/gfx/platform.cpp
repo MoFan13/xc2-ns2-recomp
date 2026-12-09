@@ -428,7 +428,22 @@ bool set_window_size(int w, int h) {
     }
     const bool ok = SDL_SetWindowSize(g_window, w, h);
     SDL_SyncWindow(g_window);
-    return ok;
+    if (!ok || fullscreen_mode() != FullscreenMode::Windowed) return ok;
+    // Grow/shrink around the display centre instead of pinning the top-left corner (the F1 window-size card left the
+    // window lopsided after every change, and the player had to re-centre it by hand). Keep the title bar on screen
+    // when the requested window is at or beyond the usable area (a 3840x2160 window on a 3840x2160 desktop).
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(g_window, &ww, &wh);
+    const SDL_DisplayID id = SDL_GetDisplayForWindow(g_window);
+    SDL_Rect usable{};
+    int x = SDL_WINDOWPOS_CENTERED, y = SDL_WINDOWPOS_CENTERED;
+    if (id && SDL_GetDisplayUsableBounds(id, &usable)) {
+        x = usable.w > ww ? usable.x + (usable.w - ww) / 2 : usable.x;
+        y = usable.h > wh ? usable.y + (usable.h - wh) / 2 : usable.y;
+    }
+    SDL_SetWindowPosition(g_window, x, y);
+    SDL_SyncWindow(g_window);
+    return true;
 }
 
 bool minimized() { return window_flag(SDL_WINDOW_MINIMIZED); }
