@@ -922,12 +922,12 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
             "2560x1080", "3440x1440", "3840x1600", "5120x1440",
         };
         static constexpr const char* kOutZh[] = {
-            "自动 (跟随显示器 / 窗口)", "1920x1080 (16:9)", "2560x1440 (16:9)", "3840x2160 (4K 16:9)",
+            "自动 (跟随窗口/显示尺寸)", "1920x1080 (16:9)", "2560x1440 (16:9)", "3840x2160 (4K 16:9)",
             "1920x1200 (16:10)",          "2560x1600 (16:10)",
             "2560x1080 (21:9)",           "3440x1440 (21:9)",  "3840x1600 (24:10)", "5120x1440 (32:9)",
         };
         static constexpr const char* kOutEn[] = {
-            "Auto (Display / Window)", "1920x1080 (16:9)", "2560x1440 (16:9)", "3840x2160 (4K 16:9)",
+            "Auto (follow the window)", "1920x1080 (16:9)", "2560x1440 (16:9)", "3840x2160 (4K 16:9)",
             "1920x1200 (16:10)",       "2560x1600 (16:10)",
             "2560x1080 (21:9)",        "3440x1440 (21:9)",  "3840x1600 (24:10)", "5120x1440 (32:9)",
         };
@@ -946,8 +946,8 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
         }
         const bool out_live = can_apply_resolution_live(p.edit.game3d.out_res, p.edit.game3d.res_preset, p.edit.game3d.ultrawide);
         if (card_choice_vec("out_res", "输出分辨率", "Output resolution",
-                            "游戏最终画面的分辨率（支持 16:9、16:10、21:9、24:10 与 32:9；选「自动」则按当前显示器/窗口比例自适应）。「画质」页的超分模式按它的百分比渲染 3D 场景。各固定超分档位下点「应用并保存」后实时生效；主机原版动态分辨率或手动覆盖配置需重启生效。",
-                            "The resolution the game renders its final picture at (supports 16:9, 16:10, 21:9, 24:10 and 32:9; Auto follows the display/window size). The upscaler renders 3D scenes as a share of it. Applies live under fixed upscaler tiers; Console dynamic resolution or manual scale overrides require a restart.",
+                            "游戏最终画面的分辨率（支持 16:9、16:10、21:9、24:10 与 32:9）。「自动」跟随窗口/显示尺寸（窗口改大小后实时跟随）；固定档位只固定画面尺寸、不改变窗口：窗口更大时整体放大（例如 4K 窗口配 1080p 输出，2D 界面会略糊，想保持界面锐利请用「画质」页的渲染档位），窗口更小时缩小显示。「画质」页的超分模式按它的百分比渲染 3D 场景。各固定超分档位下点「应用并保存」后实时生效；主机原版动态分辨率或手动覆盖配置需重启生效。",
+                            "The resolution the game renders its final picture at (supports 16:9, 16:10, 21:9, 24:10 and 32:9). Auto follows the window/display size live when the window is resized; a fixed preset only fixes the picture size and leaves the window alone: a larger window scales the picture up (e.g. a 4K window with a 1080p output makes the 2D UI softer - use the Graphics render tier to keep the UI sharp), a smaller window scales it down. The upscaler renders 3D scenes as a share of it. Fixed upscaler tiers apply live; Console dynamic resolution or manual scale overrides require a restart.",
                             &oi, labels, !out_live, out_live)) {
             p.edit.game3d.out_res = keys[static_cast<size_t>(oi)];
             mark(p);
@@ -997,8 +997,8 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
     for (int i = 0; i < kSizePresetCount; ++i)
         if (kSizePresets[i][0] == d.width && kSizePresets[i][1] == d.height) preset = i;
     if (card_choice("wsize", "窗口大小 (仅窗口模式)", "Window size (windowed mode only)",
-                    "窗口模式下窗口在桌面上的大小（重启后会记住）；自动模式跟随显示器分辨率（上限 1440p）。全屏时不起作用；不改变游戏的输出分辨率，只改变画面显示的大小。",
-                    "How large the window is on the desktop in windowed mode (remembered on restart); Auto follows display (capped at 1440p). No effect in fullscreen; it does not change the game's output resolution, only how large the picture is shown.",
+                    "窗口模式下窗口在桌面上的大小（重启后会记住）；自动模式跟随显示器分辨率（上限 1440p）。全屏时不起作用。不改变游戏的输出分辨率；「输出分辨率：自动」会跟随本设置实时变化，固定档位下本设置只缩放画面（「保持画面比例」加黑边）。",
+                    "How large the window is on the desktop in windowed mode (remembered on restart); Auto follows display (capped at 1440p). No effect in fullscreen. It does not change the game's output resolution: Auto output follows it live, a fixed output is only scaled to this window (Keep aspect ratio adds the bars).",
                     &preset, kSizeLabelsZh, kSizeLabelsEn, kSizePresetCount)) {
         d.width = kSizePresets[preset][0];
         d.height = kSizePresets[preset][1];

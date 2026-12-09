@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -620,6 +621,33 @@ void apply_game3d_settings(const Game3dSettings& old_g, const Game3dSettings& g3
     }
 }
 
+// Auto output resolution follows the window: a window resize (the F1 "Window size" card or dragging the frame) must
+// re-run the game module's live-resolution callback, which otherwise only runs when an F1 setting is applied. Resizes
+// arrive in bursts while dragging, so the first quiet moment wins (checked in pre_frame).
+struct PendingAutoResize {
+    bool pending = false;
+    int w = 0, h = 0;
+    int last_w = 0, last_h = 0;
+    std::chrono::steady_clock::time_point due{};
+};
+PendingAutoResize g_pending_auto_resize;
+
+void request_auto_live_resolution(int w, int h) {
+    G& st = g();
+    if (!st.settings.game3d.out_res.empty() || w <= 0 || h <= 0) return;   // a fixed output is decoupled: the window only scales it
+    LiveResolutionCallback cb;
+    {
+        std::lock_guard<std::mutex> lk(st.live_res_mu);
+        cb = st.live_res_cb;
+    }
+    if (!cb) return;
+    const int idx = std::clamp(st.settings.game3d.res_preset, 0, kRenderQualityCount - 1);
+    const RenderQuality& rq = kRenderQuality[idx];
+    if (rq.share <= 0.0) return;                                            // Console: the game owns the size, restart
+    if (cb(w, h, rq.key, st.settings.game3d.ultrawide != "off"))
+        NXLOG_I(kTag, "output resolution -> auto follows the window %dx%d (applied live)", w, h);
+}
+
 void apply_unfocused_mute() {
     G& st = g();
     audio::set_muted(st.window && st.settings.audio.mute_unfocused && !platform::focused());
@@ -651,6 +679,15 @@ void apply_frame_cap(const Settings& s) {
 void pre_frame(void*) {
     // On the presenting thread, before the frame: the one place a present-mode change cannot collide with a frame in flight.
     G& st = g();
+    if (g_pending_auto_resize.pending && std::chrono::steady_clock::now() >= g_pending_auto_resize.due) {
+        g_pending_auto_resize.pending = false;
+        const int w = g_pending_auto_resize.w, h = g_pending_auto_resize.h;
+        if (w != g_pending_auto_resize.last_w || h != g_pending_auto_resize.last_h) {
+            g_pending_auto_resize.last_w = w;
+            g_pending_auto_resize.last_h = h;
+            request_auto_live_resolution(w, h);
+        }
+    }
     const int want = st.want_present.exchange(-1);
     if (st.renderer && want >= 0) st.renderer->set_present_mode(static_cast<gfx::PresentMode>(want));
     if (st.overlay) st.overlay->apply_present_pending();
@@ -975,6 +1012,15 @@ void handle_event(const input::Event& e, uint64_t now) {
         case EventType::WindowRestored:
         case EventType::WindowMinimized:
             st.limiter.reset_schedule();
+            break;
+        case EventType::WindowResized:
+            // Auto output follows the window; debounce and let pre_frame re-resolve once the resize has settled.
+            if (e.u.window.w > 0 && e.u.window.h > 0) {
+                g_pending_auto_resize.pending = true;
+                g_pending_auto_resize.w = e.u.window.w;
+                g_pending_auto_resize.h = e.u.window.h;
+                g_pending_auto_resize.due = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+            }
             break;
         case EventType::GamepadAdded:
             NXLOG_I(kTag, "controller %u connected", static_cast<unsigned>(e.u.gamepad.id));
