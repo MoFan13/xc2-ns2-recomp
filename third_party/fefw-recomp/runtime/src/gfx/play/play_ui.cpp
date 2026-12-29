@@ -26,6 +26,7 @@
 #include "extras/temporal.h"
 #include "nxrt/frame_limiter.h"
 #include "nxrt/input_source.h"
+#include "nxrt/log.h"
 #include "nxrt/lowlat.h"
 #include "nxrt/nvn_backend.h"
 #include "nvn/nvn_mirror_cap.h"
@@ -984,6 +985,17 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
             p.edit.game3d.ui_scale = static_cast<double>(pct) / 100.0;
             preview_live_ui_scale(p.edit.game3d.ui_scale);
             mark(p);
+        }
+    }
+
+    {
+        bool hide_hud = extras::hide_hud_enabled();
+        if (card_toggle("hide_hud", "隐藏 2D HUD（快捷键 F8）", "Hide 2D HUD (Hotkey: F8)",
+                        "实时隐藏游戏全部 2D 界面层（含地图、字幕与游戏菜单），F1 设置覆盖层不受影响。仅本次游玩生效，重启自动恢复显示，方便无遮挡看风景与截图。",
+                        "Instantly hides the entire game 2D layer (HUD, subtitles, and game menus) while keeping the F1 overlay visible. Session-only (resets on restart) for clean scenery viewing and screenshots.",
+                        &hide_hud, false, true)) {
+            extras::set_hide_hud(hide_hud);
+            NXLOG_I("play", "F1 Display: hide_hud -> %s", hide_hud ? "ON" : "OFF");
         }
     }
 

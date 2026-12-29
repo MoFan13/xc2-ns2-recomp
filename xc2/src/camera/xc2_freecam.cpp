@@ -156,14 +156,17 @@ void set_active_locked(State& s, bool on) {
         s.pending_mouse_dx = 0.0;
         s.pending_mouse_dy = 0.0;
         s.active.store(true, std::memory_order_release);
-        nxrt::extras::set_hide_hud(s.hide_hud);
+        if (s.hide_hud) nxrt::extras::set_hide_hud(true);
         NXLOG_I(kTag, "freecam ON at pos=(%.2f, %.2f, %.2f) yaw=%.1f pitch=%.1f fov=%.1f (cam=0x%llx)",
                 s.free_pose.pos[0], s.free_pose.pos[1], s.free_pose.pos[2],
                 s.free_pose.yaw * 180.0f / kPi, s.free_pose.pitch * 180.0f / kPi,
                 s.free_pose.fov_deg, static_cast<unsigned long long>(s.main_cam_ptr));
     } else {
         s.active.store(false, std::memory_order_release);
-        nxrt::extras::set_hide_hud(false);
+        if (s.hide_hud) {
+            nxrt::extras::set_hide_hud(false);
+            s.hide_hud = false;
+        }
         s.pending_mouse_dx = 0.0;
         s.pending_mouse_dy = 0.0;
         NXLOG_I(kTag, "freecam OFF (restored native camera)");
@@ -349,9 +352,10 @@ void poll_input(bool focused, bool menu_blocked, bool cursor_wanted) {
     // H toggles Hide 2D HUD while Freecam is active (works in both Flight and Parked modes).
     const bool h_down = key_down('H');
     if (h_down && !s.h_was_down && s.active.load(std::memory_order_relaxed) && !menu_blocked && !cursor_wanted) {
-        s.hide_hud = !s.hide_hud;
-        nxrt::extras::set_hide_hud(s.hide_hud);
-        NXLOG_I(kTag, "freecam hide_hud -> %s", s.hide_hud ? "ON" : "OFF");
+        const bool next = !nxrt::extras::hide_hud_enabled();
+        s.hide_hud = next;
+        nxrt::extras::set_hide_hud(next);
+        NXLOG_I(kTag, "freecam hide_hud -> %s", next ? "ON" : "OFF");
     }
     s.h_was_down = h_down;
 
@@ -447,9 +451,11 @@ void draw_f1_ui(bool lang_zh) {
                            "Lock game input (off = park camera & move character, Shift+Insert)##fc_lock"), &lock_in)) {
         s.lock_game_input.store(lock_in, std::memory_order_release);
     }
-    if (ImGui::Checkbox(tr("隐藏 2D HUD（纯净摄影，快捷键 H）##fc_hud",
-                           "Hide 2D HUD (Clean Photo, Hotkey: H)##fc_hud"), &s.hide_hud)) {
-        if (act) nxrt::extras::set_hide_hud(s.hide_hud);
+    bool hud_hidden = nxrt::extras::hide_hud_enabled();
+    if (ImGui::Checkbox(tr("隐藏 2D HUD（纯净摄影，快捷键 H / F8）##fc_hud",
+                           "Hide 2D HUD (Clean Photo, Hotkey: H / F8)##fc_hud"), &hud_hidden)) {
+        s.hide_hud = act && hud_hidden;
+        nxrt::extras::set_hide_hud(hud_hidden);
     }
 
     if (ImGui::Button(tr("对齐当前游戏镜头##fc_snap", "Snap to Native Camera##fc_snap"))) {

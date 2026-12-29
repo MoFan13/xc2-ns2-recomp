@@ -351,6 +351,15 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
             const bool f8 = down(VK_F8) || tapped(VK_F8);
             if (f8 && !f8_was_down) xc2::voice::toggle_mock_combat_mode();
             f8_was_down = f8;
+        } else {
+            static bool f8_hud_was_down = false;
+            const bool f8 = down(VK_F8) || tapped(VK_F8);
+            if (f8 && !f8_hud_was_down) {
+                const bool next = !nxrt::extras::hide_hud_enabled();
+                nxrt::extras::set_hide_hud(next);
+                NXLOG_I("input", "F8: hide_hud -> %s", next ? "ON" : "OFF");
+            }
+            f8_hud_was_down = f8;
         }
         // Rebindable keyboard party-leader cycling (F1 menu: SetA1..SetA4, defaults [ ] ; ').
         // Gated by [xc2] party_switch (F1 > Gameplay toggle) so moonjump-style LB+South cheats are not stolen.
