@@ -705,3 +705,146 @@ NXTEST(nvn_spirv_nan_safe_minmax) {
     CHECK(none.empty());
 }
 
+// Screen-space dither-atlas shaders (issue #293): fma(ndc_x, 0.5, 0.5) * ubo.x -> fract and
+// fma(ndc_y, -0.5, 0.5) * ubo.y -> fract before OpKill get multiplied by support_buffer.render_scale[0].
+NXTEST(nvn_spirv_scale_screen_dither_synthetic) {
+    const uint32_t magic = 0x07230203u, ver = 0x00010300u, gen = 0u;
+    auto build = [&](bool with_kill, bool with_sb) {
+        std::vector<uint32_t> w;
+        auto push = [&](std::initializer_list<uint32_t> ws) { w.insert(w.end(), ws.begin(), ws.end()); };
+        push({magic, ver, gen, 60u, 0u});
+        push({(2u << 16) | 17u, 1u});                                       // OpCapability Shader
+        // %1 = OpExtInstImport "GLSL.std.450"
+        push({(6u << 16) | 11u, 1u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0u});
+        push({(3u << 16) | 14u, 0u, 1u});                                   // OpMemoryModel Logical GLSL450
+        push({(5u << 16) | 15u, 4u, 2u, 0x6e69616du, 0u});                  // OpEntryPoint Fragment %2 "main"
+        push({(3u << 16) | 16u, 2u, 7u});                                   // OpExecutionMode %2 OriginUpperLeft
+        if (with_sb) {
+            push({(4u << 16) | 71u, 15u, 34u, 0u});                         // %15 DescriptorSet 0
+            push({(4u << 16) | 71u, 15u, 33u, 0u});                         // %15 Binding 0 (support_buffer)
+            push({(3u << 16) | 71u, 13u, 2u});                              // %13 Block
+            push({(4u << 16) | 71u, 12u, 6u, 16u});                         // %12 ArrayStride 16 (std140)
+            push({(5u << 16) | 72u, 13u, 0u, 35u, 0u});                     // member 0 Offset 0
+            push({(5u << 16) | 72u, 13u, 1u, 35u, 4u});                     // member 1 Offset 4
+            push({(5u << 16) | 72u, 13u, 2u, 35u, 8u});                     // member 2 Offset 8
+            push({(5u << 16) | 72u, 13u, 3u, 35u, 12u});                    // member 3 Offset 12
+            push({(5u << 16) | 72u, 13u, 4u, 35u, 16u});                    // member 4 Offset 16
+            push({(5u << 16) | 72u, 13u, 5u, 35u, 32u});                    // member 5 Offset 32 (render_scale[], 16-byte aligned)
+        }
+        push({(4u << 16) | 71u, 19u, 34u, 0u});                             // %19 DescriptorSet 0
+        push({(4u << 16) | 71u, 19u, 33u, 22u});                            // %19 Binding 22 (fp_c3)
+        push({(3u << 16) | 71u, 17u, 2u});                                  // %17 Block
+        push({(5u << 16) | 72u, 17u, 0u, 35u, 0u});                         // member 0 Offset 0
+        push({(5u << 16) | 72u, 17u, 1u, 35u, 4u});                         // member 1 Offset 4
+
+        push({(2u << 16) | 19u, 3u});                                       // %3 = OpTypeVoid
+        push({(3u << 16) | 33u, 4u, 3u});                                   // %4 = OpTypeFunction %3
+        push({(3u << 16) | 22u, 5u, 32u});                                  // %5 = OpTypeFloat 32
+        push({(4u << 16) | 21u, 6u, 32u, 1u});                              // %6 = OpTypeInt 32 1 (int)
+        push({(4u << 16) | 21u, 7u, 32u, 0u});                              // %7 = OpTypeInt 32 0 (uint)
+        push({(4u << 16) | 43u, 7u, 8u, 73u});                              // %8 = uint 73
+        push({(4u << 16) | 43u, 6u, 9u, 0u});                               // %9 = int 0
+        push({(4u << 16) | 43u, 6u, 10u, 1u});                              // %10 = int 1
+        push({(4u << 16) | 43u, 5u, 11u, 0x3f000000u});                     // %11 = float 0.5
+        push({(4u << 16) | 43u, 5u, 20u, 0xbf000000u});                     // %20 = float -0.5
+        push({(4u << 16) | 43u, 5u, 21u, 0u});                              // %21 = float 0.0
+        push({(4u << 16) | 32u, 16u, 2u, 5u});                              // %16 = ptr Uniform %f32
+        if (with_sb) {
+            push({(4u << 16) | 28u, 12u, 5u, 8u});                          // %12 = float[73]
+            push({(8u << 16) | 30u, 13u, 7u, 7u, 7u, 7u, 6u, 12u});         // %13 = struct { ..., float[73] }
+            push({(4u << 16) | 32u, 14u, 2u, 13u});                         // %14 = ptr Uniform %13
+            push({(4u << 16) | 59u, 14u, 15u, 2u});                         // %15 = support_buffer
+        }
+        push({(4u << 16) | 30u, 17u, 5u, 5u});                              // %17 = struct { float, float }
+        push({(4u << 16) | 32u, 18u, 2u, 17u});                             // %18 = ptr Uniform %17
+        push({(4u << 16) | 59u, 18u, 19u, 2u});                             // %19 = fp_c3
+        push({(4u << 16) | 32u, 22u, 7u, 5u});                              // %22 = ptr Function %f32
+
+        push({(5u << 16) | 54u, 3u, 2u, 0u, 4u});                           // %2 = OpFunction
+        push({(2u << 16) | 248u, 23u});                                     // %23 = OpLabel
+        push({(4u << 16) | 59u, 22u, 24u, 7u});                             // %24 = func temp x
+        push({(4u << 16) | 59u, 22u, 25u, 7u});                             // %25 = func temp y
+        // X: fma(0.0, 0.5, 0.5) * fp_c3.x -> store -> load -> x + (-floor(x))
+        push({(8u << 16) | 12u, 5u, 26u, 1u, 50u, 21u, 11u, 11u});          // %26 = Fma(%21, 0.5, 0.5)
+        push({(5u << 16) | 65u, 16u, 27u, 19u, 9u});                        // %27 = &fp_c3.x
+        push({(4u << 16) | 61u, 5u, 28u, 27u});                             // %28 = fp_c3.x
+        push({(5u << 16) | 133u, 5u, 29u, 26u, 28u});                       // %29 = %26 * %28
+        push({(3u << 16) | 62u, 24u, 29u});                                 // store %24, %29
+        push({(4u << 16) | 61u, 5u, 30u, 24u});                             // %30 = load %24
+        push({(6u << 16) | 12u, 5u, 31u, 1u, 8u, 30u});                     // %31 = Floor(%30)
+        push({(4u << 16) | 127u, 5u, 32u, 31u});                            // %32 = -%31
+        push({(5u << 16) | 129u, 5u, 33u, 30u, 32u});                       // %33 = %30 + %32
+        // Y: fma(0.0, -0.5, 0.5) * fp_c3.y -> store -> load -> y + (-floor(y))
+        push({(8u << 16) | 12u, 5u, 34u, 1u, 50u, 21u, 20u, 11u});          // %34 = Fma(%21, -0.5, 0.5)
+        push({(5u << 16) | 65u, 16u, 35u, 19u, 10u});                       // %35 = &fp_c3.y
+        push({(4u << 16) | 61u, 5u, 36u, 35u});                             // %36 = fp_c3.y
+        push({(5u << 16) | 133u, 5u, 37u, 34u, 36u});                       // %37 = %34 * %36
+        push({(3u << 16) | 62u, 25u, 37u});                                 // store %25, %37
+        push({(4u << 16) | 61u, 5u, 38u, 25u});                             // %38 = load %25
+        push({(6u << 16) | 12u, 5u, 39u, 1u, 8u, 38u});                     // %39 = Floor(%38)
+        push({(4u << 16) | 127u, 5u, 40u, 39u});                            // %40 = -%39
+        push({(5u << 16) | 129u, 5u, 41u, 38u, 40u});                       // %41 = %38 + %40
+        if (with_kill) push({(1u << 16) | 252u});                           // OpKill
+        else push({(1u << 16) | 253u});                                     // OpReturn
+        push({(1u << 16) | 56u});                                           // OpFunctionEnd
+        return w;
+    };
+
+    const std::vector<uint32_t> in = build(true, true);
+    std::vector<uint32_t> out, again;
+    REQUIRE(gpu::spirv_scale_screen_dither(in, out));
+    CHECK(out.size() > in.size());
+    CHECK(!gpu::spirv_scale_screen_dither(out, again));                     // idempotent
+    std::error_code ec;
+    if (fs::exists(kSpirvVal, ec)) {
+        std::string log;
+        CHECK_MSG(run_spirv_val(out, "scale_screen_dither_synth", log) == 0, log);
+    }
+    // Refusals: no OpKill, no support_buffer
+    std::vector<uint32_t> rej;
+    CHECK(!gpu::spirv_scale_screen_dither(build(false, true), rej));
+    CHECK(!gpu::spirv_scale_screen_dither(build(true, false), rej));
+}
+
+NXTEST(nvn_spirv_scale_screen_dither_real_cache) {
+    const char* env_dir = std::getenv("NXRT_NVN_SHADER_CACHE");
+    auto load_any = [&](const char* h, std::vector<uint32_t>& out) -> bool {
+        if (env_dir && *env_dir) {
+            const fs::path p = fs::path(env_dir) / (std::string(h) + ".spv");
+            std::ifstream f(p, std::ios::binary | std::ios::ate);
+            if (f) {
+                const auto sz = f.tellg();
+                if (sz >= 20 && (sz % 4) == 0) {
+                    out.resize(static_cast<size_t>(sz) / 4);
+                    f.seekg(0);
+                    f.read(reinterpret_cast<char*>(out.data()), sz);
+                    return bool(f);
+                }
+            }
+        }
+        return load_hash(h, out);
+    };
+    const char* dither_hashes[] = {"03375ab76930d165", "0439dca1ba142352", "00ca995cf589228f", "02ec2333b48c2632"};
+    for (const char* h : dither_hashes) {
+        std::vector<uint32_t> in, out, again;
+        if (!load_any(h, in)) { nxtest::skip("dither shader not in cache"); return; }
+        REQUIRE(gpu::spirv_scale_screen_dither(in, out));
+        CHECK(!gpu::spirv_scale_screen_dither(out, again));
+        std::error_code ec;
+        if (fs::exists(kSpirvVal, ec)) {
+            std::string log;
+            CHECK_MSG(run_spirv_val(out, std::string("scale_dither_") + h, log) == 0, log);
+        }
+        ShaderReflection refl;
+        std::string err;
+        CHECK_MSG(reflect(out, refl, err), err);
+        CHECK(refl.uses_support_buffer);
+    }
+    const char* non_dither_hashes[] = {"525769925600bbd5", "292faa92cb07ee59", "004218d12cde0c32"};
+    for (const char* h : non_dither_hashes) {
+        std::vector<uint32_t> in, out;
+        if (!load_any(h, in)) continue;
+        CHECK(!gpu::spirv_scale_screen_dither(in, out));
+    }
+}
+

@@ -127,6 +127,15 @@ bool spirv_add_xfb(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, 
 bool spirv_can_scale_frag_image_atomic(const std::vector<uint32_t>& in);
 bool spirv_scale_frag_image_atomic(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);
 
+// spirv_scale_screen_dither (issue #293): fragment shaders that sample a screen-space dither-mask atlas using
+// clip-space coordinates scaled by a guest-resolution UBO factor — fma(ndc_x, 0.5, 0.5) * c.x -> fract(...) and
+// fma(ndc_y, -0.5, 0.5) * c.y -> fract(...) before OpKill (e.g. XC2 fur/hair/foliage 4x4 dithered alpha) — keep
+// guest 1x dither cell sizes when the render target is scaled (turning 1x1 dither dots into 3x3 macro-blocks at 4K).
+// Multiplies the two dither tile coordinates by support_buffer.render_scale[0] so each dither cell stays 1x1 physical
+// pixel at every render scale (and is bit-identical when render_scale == 1.0).
+bool spirv_can_scale_screen_dither(const std::vector<uint32_t>& in);
+bool spirv_scale_screen_dither(const std::vector<uint32_t>& in, std::vector<uint32_t>& out);
+
 // spirv_add_sem_id_output (§1122 Phase 1.5, in-memory only — never mutates disk shader_cache):
 // Injects a scalar uint fragment output at `location` (default 7, above 4/5/7-MRT G-Buffer outputs 0..6)
 // and a 4-byte uint PushConstant at byte offset `pc_offset` (default 32, clear of 24-byte TessPush),

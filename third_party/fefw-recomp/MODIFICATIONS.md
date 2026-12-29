@@ -739,3 +739,7 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
 ## 2026-12-29 - High-rate texture upload burst histogram diagnostic (#294)
 
 - In `runtime/src/gfx/nvn/nvn_replay.cpp`, add a 1-line `tex_upload_burst` top-3 histogram log triggered only when `tex_preupload` / `tex_prologue` exceeds 256 uploads in a 5-second window, reporting `(WxHxL, format, KiB, cpu_coherent, sample_id, pool_offset, count, prologue_count)` to isolate sustained texture-upload storms (e.g. walking with KOS-MOS in #294).
+
+## 2026-12-29 - Scale clip-space screen-door dither-atlas shaders by render_scale[0] (#293)
+
+- In `runtime/src/gfx/nvn/nvn_spirv_patch.{h,cpp}` and `runtime/src/gfx/nvn/nvn_pipeline.cpp`, add `spirv_scale_screen_dither()`: matches fragment shaders that sample a screen-space dither-mask atlas from clip-space coordinates (`fma(ndc_x, 0.5, 0.5) * ubo.x -> fract` and `fma(ndc_y, -0.5, 0.5) * ubo.y -> fract` before `OpKill`, e.g. XC2 fur/hair/foliage 4x4 dithered alpha) and multiplies the two tile coordinates by `support_buffer.render_scale[0]` so dither cells stay 1x1 physical pixels at scaled resolutions (fixing 3x3 macro-block checkerboard holes on Azurda's fur at 4K while remaining bit-identical at scale 1.0). Added synthetic and real-cache `spirv-val` tests in `runtime/tests/gfx/test_nvn_spirv_patch.cpp`.

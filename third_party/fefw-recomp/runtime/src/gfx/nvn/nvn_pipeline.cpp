@@ -354,6 +354,16 @@ static VkShaderModule create_module(const std::vector<uint32_t>& words, const ch
         if (logged.fetch_add(1) < 20)
             NXLOG_I(kTag, "frag_image_atomic_scale: patched fs %s to raw gl_FragCoord.xy", what ? what : "?");
     }
+    // [gfx] render_scale (issue #293): fragment shaders sampling a screen-space dither-mask atlas using clip-space
+    // coordinates scaled by a guest-resolution UBO factor (XC2 fur/hair/foliage 4x4 dithered alpha) multiply the tile
+    // coordinates by support_buffer.render_scale[0] so dither cells stay 1x1 physical pixel at every render scale.
+    std::vector<uint32_t> with_scaled_dither;
+    if (spirv_scale_screen_dither(*code, with_scaled_dither)) {
+        code = &with_scaled_dither;
+        static std::atomic<int> logged{0};
+        if (logged.fetch_add(1) < 20)
+            NXLOG_I(kTag, "scale_screen_dither: patched fs %s with render_scale[0]", what ? what : "?");
+    }
     static const bool init_outputs = config_get_bool("nvn", "init_outputs", true);
     std::vector<uint32_t> initialised;
     if (init_outputs && spirv_init_outputs(*code, initialised)) code = &initialised;
@@ -674,9 +684,20 @@ const ProgLayout* prog_layout(const ShaderInfo* const stages[6]) {
     for (int st = 0; st < 6; ++st) {
         const ShaderInfo* s = stages[st];
         if (!s) continue;
+        // Fragment shaders patched by spirv_scale_screen_dither() (issue #293) read support_buffer.render_scale[0]
+        // even when the unpatched SPIR-V only declared support_buffer without referencing it in main().
+        bool force_support_buffer = false;
+        if (s->stage == ShaderStage::Fragment && !s->spirv.empty()) {
+            static std::unordered_map<const ShaderInfo*, bool> s_dither_scaled;
+            auto dit = s_dither_scaled.find(s);
+            if (dit == s_dither_scaled.end())
+                dit = s_dither_scaled.emplace(s, spirv_can_scale_screen_dither(s->spirv)).first;
+            force_support_buffer = dit->second;
+        }
         for (size_t i = 0; i < s->refl.bindings.size(); ++i) {
             const DescriptorBinding& b = s->refl.bindings[i];
-            if (!b.used || (b.set > 3 && b.set != kPoolSet)) continue;
+            const bool used = b.used || (force_support_buffer && b.nvn.source == NvnSource::SupportBuffer);
+            if (!used || (b.set > 3 && b.set != kPoolSet)) continue;
             pl.uses_support_buffer |= (b.nvn.source == NvnSource::SupportBuffer);
             const auto k = std::make_pair(b.set, b.binding);
             auto f = index.find(k);
