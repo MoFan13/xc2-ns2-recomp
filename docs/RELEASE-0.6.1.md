@@ -23,28 +23,28 @@ A heartfelt thank-you to everyone who filed reports, tested workarounds, and stu
 
 ## 1. Stability, Rendering & Gameplay Fixes
 
-- **RTX 50-series / 21:9 `VK_ERROR_DEVICE_LOST` (`#278`)**: Fixed an in-flight GPU use-after-free where the PBR Semantic Material ID slot-7 target (`g_pbr_sem_img`) was destroyed synchronously when a secondary view rendered at another resolution (e.g. `2292x960` alongside `344x256` / `688x512`). Replaced it with a 4-slot per-resolution cache retired via `defer_destroy()`, gated the pass on PBR lighting actually being enabled, and fixed the `report.py` `link-stamp mismatch` false positive on fresh installs.
-- **Walking FPS Drops / Texture Upload Storms (`#294`)**: Added render-thread content-hash `VkImage` reuse and a bounded LRU recycle cache for immutable BC/ASTC textures, eliminating repeated re-upload stalls while exploring.
+- **RTX 50-series / 21:9 `VK_ERROR_DEVICE_LOST` ([#278](https://github.com/weile10000/xc2-ns2-recomp/issues/278))**: Fixed an in-flight GPU use-after-free where the PBR Semantic Material ID slot-7 target (`g_pbr_sem_img`) was destroyed synchronously when a secondary view rendered at another resolution (e.g. `2292x960` alongside `344x256` / `688x512`). Replaced it with a 4-slot per-resolution cache retired via `defer_destroy()`, gated the pass on PBR lighting actually being enabled, and fixed the `report.py` `link-stamp mismatch` false positive on fresh installs.
+- **Walking FPS Drops / Texture Upload Storms ([#294](https://github.com/weile10000/xc2-ns2-recomp/issues/294))**: Added render-thread content-hash `VkImage` reuse and a bounded LRU recycle cache for immutable BC/ASTC textures, eliminating repeated re-upload stalls while exploring.
 - **Built-in TAAU Edge & Disocclusion Darkening**: Fixed L-shaped edge shadow bands and dark disocclusion trails on `SRC_ALPHA`-composited scenes (such as Blade Resonance) by writing an opaque `alpha = 1.0` output image alongside the accumulated history buffer.
-- **Blade Field Leader Weapon-Draw Softlock (`#301`)**: Automatically hands field control back to the Driver on weapon draw in the main story so battle entry no longer stalls when exploring as a Blade.
-- **Dual Aegis Companion Polish (`#295`)**: Replaced fixed-tick breadcrumbs with frame-rate-independent spacing, gentler start/stop settling (eliminating 180° turnaround glitches), and subtle Pyra/Mythra positioning variation.
+- **Blade Field Leader Weapon-Draw Softlock ([#301](https://github.com/weile10000/xc2-ns2-recomp/issues/301))**: Automatically hands field control back to the Driver on weapon draw in the main story so battle entry no longer stalls when exploring as a Blade.
+- **Dual Aegis Companion Polish ([#295](https://github.com/weile10000/xc2-ns2-recomp/issues/295))**: Replaced fixed-tick breadcrumbs with frame-rate-independent spacing, gentler start/stop settling (eliminating 180° turnaround glitches), and subtle Pyra/Mythra positioning variation.
 - **PBR, Dithering & Display Fixes**:
-  - Scaled clip-space 4×4 screen-door dither shaders by render scale (`#293`).
+  - Scaled clip-space 4×4 screen-door dither shaders by render scale ([#293](https://github.com/weile10000/xc2-ns2-recomp/issues/293)).
   - Preserved 6-MRT pre-lit surfaces during deferred PBR takeover (fixes dark architectural silhouettes on the Torna title screen).
-  - Fixed cutscene DoF fallback blur (`#273`), blocked point-light shadows (`#270`), and froxel flicker / fill orbs (`#272`).
-  - Added recovery for late Win32 fullscreen bounds drift after play mode starts (`#277`).
+  - Fixed cutscene DoF fallback blur ([#273](https://github.com/weile10000/xc2-ns2-recomp/issues/273)), blocked point-light shadows ([#270](https://github.com/weile10000/xc2-ns2-recomp/issues/270)), and froxel flicker / fill orbs ([#272](https://github.com/weile10000/xc2-ns2-recomp/issues/272)).
+  - Added recovery for late Win32 fullscreen bounds drift after play mode starts ([#277](https://github.com/weile10000/xc2-ns2-recomp/issues/277)).
 - **Conduit Suite & Launcher Fixes**:
-  - **Fitting Room / Transmog (`#300`)**: Recognizes equipped Common Blades, preserves camera framing, and shifts the preview clear of popovers.
+  - **Fitting Room / Transmog ([#300](https://github.com/weile10000/xc2-ns2-recomp/issues/300))**: Recognizes equipped Common Blades, preserves camera framing, and shifts the preview clear of popovers.
   - **Studio (`Ontos`)**: Evaluates per-frame dynamic submesh visibility (`model_unk1.items2` / `ext_mesh`), fixing overlapping clothing/props on Blades such as Ursula, Perceval, KOS-MOS, and T-elos.
   - **Launcher**: Dynamically binds the Play page "What's New" version label instead of showing a hardcoded version.
 
 ---
 
-## 2. 21:9 / 32:9 Ultrawide UI Fitting & HUD Controls (`#222`)
+## 2. 21:9 / 32:9 Ultrawide UI Fitting & HUD Controls ([#222](https://github.com/weile10000/xc2-ns2-recomp/issues/222))
 
 - **Ultrawide UI Fitting (enabled by default on ultrawide, 16:9 unaffected)**: Anchors corner field HUD elements cleanly to the screen edges, restores 1:1 diamond proportions on 3-slice field nameplates, removes the 16:9 F2 scrim border, and clips fullscreen-backdrop main menu parallax layers cleanly inside the 16:9 menu frame.
   - *Note*: The legacy centered-UI path remains available (`[xc2] uw_ui_fit = false`) as a fallback while we incrementally finish remaining edge cases (such as combat HP bars and certain quest markers) in future updates.
-- **Live HUD Scale & Hide 2D HUD (`#222`)**:
+- **Live HUD Scale & Hide 2D HUD ([#222](https://github.com/weile10000/xc2-ns2-recomp/issues/222))**:
   - Added a live **HUD Scale** slider (`50%–125%`, 5% steps) in **F1 → Display** and the Launcher.
   - Added a standalone session-only **Hide 2D HUD** toggle in **F1 → Display** and a global **`F8`** hotkey (synced cleanly with Free Camera `H`).
 
@@ -88,7 +88,7 @@ Full MIT license attribution is included in `licenses/jmars125-xc3-xcx-MIT.txt`.
 ## Credits & legal notice
 
 - **Ultrawide UI lineage** — **Valiantsin Dzerakh (`jmars125`)** ([jmars125/xcx-recomp](https://github.com/jmars125/xcx-recomp), [jmars125/xc3-recomp](https://github.com/jmars125/xc3-recomp), MIT) and **`KazimeirzOdnowiciel`** ([MorpheusCode117/xc3-ns2-recomp#16](https://github.com/MorpheusCode117/xc3-ns2-recomp/pull/16), open / unmerged).
-- **Community testing & reports** — Special thanks to **@Minerva2024** (`#278`) and everyone who submitted logs, saves, and diagnostic reports across `#222`, `#270`, `#272`, `#273`, `#277`, `#278`, `#293`, `#294`, `#295`, `#300`, and `#301`.
+- **Community testing & reports** — Special thanks to **@Minerva2024** ([#278](https://github.com/weile10000/xc2-ns2-recomp/issues/278)) and everyone who submitted logs, saves, and diagnostic reports across [#222](https://github.com/weile10000/xc2-ns2-recomp/issues/222), [#270](https://github.com/weile10000/xc2-ns2-recomp/issues/270), [#272](https://github.com/weile10000/xc2-ns2-recomp/issues/272), [#273](https://github.com/weile10000/xc2-ns2-recomp/issues/273), [#277](https://github.com/weile10000/xc2-ns2-recomp/issues/277), [#278](https://github.com/weile10000/xc2-ns2-recomp/issues/278), [#293](https://github.com/weile10000/xc2-ns2-recomp/issues/293), [#294](https://github.com/weile10000/xc2-ns2-recomp/issues/294), [#295](https://github.com/weile10000/xc2-ns2-recomp/issues/295), [#300](https://github.com/weile10000/xc2-ns2-recomp/issues/300), and [#301](https://github.com/weile10000/xc2-ns2-recomp/issues/301).
 - **Upstream & references** — **[nxrecomp](https://github.com/drakolordx7/nxrecomp)**, `Goldoire/fefw-recomp` *(vendored fork in `third_party/fefw-recomp/`)*, **Ryujinx** (MIT), **[xc3_lib](https://github.com/ScanMountGoat/xc3_lib)** (MIT), **[@capibawa](https://github.com/capibawa)** (`nxnative`), **[AksharDP/xc2-recomp](https://github.com/AksharDP/xc2-recomp)**, **[Lichii](https://github.com/zortos293/Lichii)**, and **[Skyrim Community Shaders](https://github.com/doodlum/skyrim-community-shaders)**. Third-party libraries keep their own licences — see `licenses/` and `THIRD_PARTY_NOTICES.md`.
 - **Licence** — **GPL-3.0-or-later**. Nothing here grants any rights to Nintendo's game code or assets.
 - **Legal** — An independent, non-commercial fan project. Not affiliated with, sponsored by, or endorsed by Nintendo or MONOLITH SOFT. *Xenoblade Chronicles*, *Xenoblade Chronicles 2*, *Nintendo Switch* and *Nintendo Switch 2* are trademarks of Nintendo.
@@ -120,28 +120,28 @@ Full MIT license attribution is included in `licenses/jmars125-xc3-xcx-MIT.txt`.
 
 ## 一、稳定性、渲染与玩法修复
 
-- **RTX 50 系 / 21:9 `VK_ERROR_DEVICE_LOST`（`#278`）**：修掉一处在飞 GPU Use-After-Free——PBR 语义材质 ID 的槽位 7 渲染目标（`g_pbr_sem_img`）此前是单实例，遇到不同分辨率的子视图（如 `2292x960` 主画面旁出现 `344x256` / `688x512`）时会同步销毁正在 GPU 执行中的 `VkImage`。现已改为 4 槽按分辨率缓存并通过 `defer_destroy()` 安全延迟释放，同时给该通道加上 PBR 照明开关门控，并顺带修复了全新安装下 `report.py` 的 `link-stamp mismatch` 误报。
-- **跑图掉帧 / 纹理重复上传风暴（`#294`）**：为不可变 BC/ASTC 纹理加入渲染线程内容哈希复用与有界 LRU 回收缓存，消除探索走路时反复重传纹理造成的卡顿。
+- **RTX 50 系 / 21:9 `VK_ERROR_DEVICE_LOST`（[#278](https://github.com/weile10000/xc2-ns2-recomp/issues/278)）**：修掉一处在飞 GPU Use-After-Free——PBR 语义材质 ID 的槽位 7 渲染目标（`g_pbr_sem_img`）此前是单实例，遇到不同分辨率的子视图（如 `2292x960` 主画面旁出现 `344x256` / `688x512`）时会同步销毁正在 GPU 执行中的 `VkImage`。现已改为 4 槽按分辨率缓存并通过 `defer_destroy()` 安全延迟释放，同时给该通道加上 PBR 照明开关门控，并顺带修复了全新安装下 `report.py` 的 `link-stamp mismatch` 误报。
+- **跑图掉帧 / 纹理重复上传风暴（[#294](https://github.com/weile10000/xc2-ns2-recomp/issues/294)）**：为不可变 BC/ASTC 纹理加入渲染线程内容哈希复用与有界 LRU 回收缓存，消除探索走路时反复重传纹理造成的卡顿。
 - **内置 TAAU 边缘 L 形暗带与去遮挡黑影**：在 `SRC_ALPHA` 合成场景（如异刃调谐展示段）中，与历史累积缓冲并行输出不透明 `alpha = 1.0` 图像，彻底消除镜头高速甩动时的边缘暗带与轮廓黑影。
-- **异刃领队拔刀卡死（`#301`）**：正篇中以异刃领队跑图时，拔刀瞬间自动平滑交回御刃者操控，不再中断进战流程。
-- **双圣杯随行质感打磨（`#295`）**：改用帧率无关的跟随步调与更自然的启停稳停逻辑（彻底消除起停 180° 倒车转身），并微调焰/光的伴随站位细节。
+- **异刃领队拔刀卡死（[#301](https://github.com/weile10000/xc2-ns2-recomp/issues/301)）**：正篇中以异刃领队跑图时，拔刀瞬间自动平滑交回御刃者操控，不再中断进战流程。
+- **双圣杯随行质感打磨（[#295](https://github.com/weile10000/xc2-ns2-recomp/issues/295)）**：改用帧率无关的跟随步调与更自然的启停稳停逻辑（彻底消除起停 180° 倒车转身），并微调焰/光的伴随站位细节。
 - **PBR、抖动透明与显示修复**：
-  - 按渲染倍率缩放裁剪空间 4×4 屏幕门抖动透明着色器（`#293`）。
+  - 按渲染倍率缩放裁剪空间 4×4 屏幕门抖动透明着色器（[#293](https://github.com/weile10000/xc2-ns2-recomp/issues/293)）。
   - 延迟 PBR 接管阶段保留 6-MRT 预烘焙表面，修复黄金国 DLC 标题界面建筑发黑。
-  - 修复过场景深回退模糊（`#273`）、遮挡点光源阴影（`#270`）与体积雾闪烁/光球（`#272`）。
-  - 增加游玩模式启动后 Win32 全屏窗口边界漂移的自动恢复（`#277`）。
+  - 修复过场景深回退模糊（[#273](https://github.com/weile10000/xc2-ns2-recomp/issues/273)）、遮挡点光源阴影（[#270](https://github.com/weile10000/xc2-ns2-recomp/issues/270)）与体积雾闪烁/光球（[#272](https://github.com/weile10000/xc2-ns2-recomp/issues/272)）。
+  - 增加游玩模式启动后 Win32 全屏窗口边界漂移的自动恢复（[#277](https://github.com/weile10000/xc2-ns2-recomp/issues/277)）。
 - **Conduit 套件与启动器修复**：
-  - **试衣间 / 武器幻化（`#300`）**：支持识别已装备的普通异刃、保留镜头构图，并将预览位置避开浮层遮挡。
+  - **试衣间 / 武器幻化（[#300](https://github.com/weile10000/xc2-ns2-recomp/issues/300)）**：支持识别已装备的普通异刃、保留镜头构图，并将预览位置避开浮层遮挡。
   - **鉴赏室（`Ontos`）**：逐帧评估 `model_unk1.items2` / `ext_mesh` 动态子网格可见性，修复宫比罗、婆娑罗、KOS-MOS、T-elos 等异刃的道具/衣摆重叠问题。
   - **启动器**：游玩页「更新说明」版本号改为动态绑定，不再硬编码旧版本号。
 
 ---
 
-## 二、21:9 / 32:9 超宽屏 UI 适配与 HUD 控制（`#222`）
+## 二、21:9 / 32:9 超宽屏 UI 适配与 HUD 控制（[#222](https://github.com/weile10000/xc2-ns2-recomp/issues/222)）
 
 - **超宽屏 UI 适配（超宽屏默认开启，16:9 零影响）**：将四角大地图/HUD 元素自然贴合屏幕边缘、还原 3-slice 场景名牌的 1:1 正菱形端盖、去掉 F2 面板残留的 16:9 边框，并对系统主菜单全屏天幕下的视差巨神兽图层做居中 16:9 裁剪，不再探框露硬边。
   - *说明*：老的居中 UI 路径依然作为安全阀保留（可在 `nxrt.ini` 设 `[xc2] uw_ui_fit = false` 随时切回）；战斗血条与部分任务标记等剩余边角场景会在后续版本继续增量补齐。
-- **实时 HUD 缩放与一键隐藏 2D HUD（`#222`）**：
+- **实时 HUD 缩放与一键隐藏 2D HUD（[#222](https://github.com/weile10000/xc2-ns2-recomp/issues/222)）**：
   - 在 **F1 → 显示** 与启动器中新增实时 **HUD 缩放** 滑条（`50%–125%`，5% 步进）。
   - 在 **F1 → 显示** 新增仅本次会话生效的 **隐藏 2D HUD** 开关，并配全局 **`F8`** 快捷键（与自由相机 `H` 状态联动）。
 
@@ -185,7 +185,7 @@ XC2 NS2 3.0.1（本版实现）
 ## 致谢与法律声明
 
 - **超宽 UI 脉络** —— **Valiantsin Dzerakh（`jmars125`）**（[jmars125/xcx-recomp](https://github.com/jmars125/xcx-recomp)、[jmars125/xc3-recomp](https://github.com/jmars125/xc3-recomp)，MIT）与 **`KazimeirzOdnowiciel`**（[MorpheusCode117/xc3-ns2-recomp#16](https://github.com/MorpheusCode117/xc3-ns2-recomp/pull/16)，open / 未合并）。
-- **社区测试与反馈** —— 特别感谢 **@Minerva2024**（`#278`），以及在 `#222`、`#270`、`#272`、`#273`、`#277`、`#278`、`#293`、`#294`、`#295`、`#300`、`#301` 中提交日志、存档和诊断包的所有朋友。
+- **社区测试与反馈** —— 特别感谢 **@Minerva2024**（[#278](https://github.com/weile10000/xc2-ns2-recomp/issues/278)），以及在 [#222](https://github.com/weile10000/xc2-ns2-recomp/issues/222)、[#270](https://github.com/weile10000/xc2-ns2-recomp/issues/270)、[#272](https://github.com/weile10000/xc2-ns2-recomp/issues/272)、[#273](https://github.com/weile10000/xc2-ns2-recomp/issues/273)、[#277](https://github.com/weile10000/xc2-ns2-recomp/issues/277)、[#278](https://github.com/weile10000/xc2-ns2-recomp/issues/278)、[#293](https://github.com/weile10000/xc2-ns2-recomp/issues/293)、[#294](https://github.com/weile10000/xc2-ns2-recomp/issues/294)、[#295](https://github.com/weile10000/xc2-ns2-recomp/issues/295)、[#300](https://github.com/weile10000/xc2-ns2-recomp/issues/300)、[#301](https://github.com/weile10000/xc2-ns2-recomp/issues/301) 中提交日志、存档和诊断包的所有朋友。
 - **上游与参考项目** —— **[nxrecomp](https://github.com/drakolordx7/nxrecomp)**、`Goldoire/fefw-recomp` *（本地分支位于 `third_party/fefw-recomp/`）*、**Ryujinx**（MIT）、**[xc3_lib](https://github.com/ScanMountGoat/xc3_lib)**（MIT）、**[@capibawa](https://github.com/capibawa)**（`nxnative`）、**[AksharDP/xc2-recomp](https://github.com/AksharDP/xc2-recomp)**、**[Lichii](https://github.com/zortos293/Lichii)** 与 **[Skyrim Community Shaders](https://github.com/doodlum/skyrim-community-shaders)**。第三方库各自保留其原许可协议，详见 `licenses/` 与 `THIRD_PARTY_NOTICES.md`。
 - **许可协议** —— **GPL-3.0-or-later**。本项目不授予任何任天堂游戏代码或素材的使用权利。
 - **法律声明** —— 独立、非商业的同人技术项目，与任天堂（Nintendo）及 MONOLITH SOFT 没有任何关联、赞助或背书关系。*Xenoblade Chronicles*、*Xenoblade Chronicles 2*、*Nintendo Switch* 与 *Nintendo Switch 2* 为任天堂注册商标。
