@@ -79,6 +79,7 @@ float g_pbr_last_bloom_exp = 0.0f;
 float g_pbr_bloom_thresh = 0.0f;
 float g_pbr_bloom_rt1_mul = 0.0f;
 float g_pbr_dof_step_uv = 0.0f;
+bool g_pbr_dof_step_seen = false;
 bool g_pbr_waterfall_active = false;
 uint32_t g_pbr_waterfall_batch_draws = 0;
 uint32_t g_pbr_waterfall_total_draws = 0;
@@ -242,6 +243,7 @@ void reset_pbr_per_frame_state(bool clear_gbuf_refs) {
     g_pbr_bloom_thresh = 0.0f;
     g_pbr_bloom_rt1_mul = 0.0f;
     g_pbr_dof_step_uv = 0.0f;
+    g_pbr_dof_step_seen = false;
     g_pbr_gbuf_draws = 0;
     g_pbr_gbuf_draws_after = 0;
     g_vanilla_bloom_pending = false;
@@ -1445,13 +1447,14 @@ bool replay_pbr_dof_replace_draw(const ProgLayout& pl) {
 
     // Capture native DoF bokeh step UV from separable hex blur Pass 1 (c2a67517c3959729 fp_c3[1].xy).
     if (fs->hash == "c2a67517c3959729") {
+        g_pbr_dof_step_seen = true;
         const ReplayUboBind u = replay_host_ubo(kFragment, 0);
         if (u.addr && (u.size == 0 || u.size >= 32u)) {
             if (const void* hp = host_ptr(u.addr)) {
                 float c3_1[4] = {};
                 std::memcpy(c3_1, static_cast<const uint8_t*>(hp) + 16u, sizeof c3_1);
                 const float step_uv = std::hypot(c3_1[0], c3_1[1]);
-                if (std::isfinite(step_uv) && step_uv > 1e-5f && step_uv < 0.05f) {
+                if (std::isfinite(step_uv) && step_uv >= 0.0f && step_uv < 0.05f) {
                     g_pbr_dof_step_uv = step_uv;
                 }
             }
@@ -1468,6 +1471,10 @@ bool replay_pbr_dof_replace_draw(const ProgLayout& pl) {
                               fs->hash == "793ac0c55f8945df");
     if (!is_dof_comp) return false;
     if (replay_host_ncolor() != 1) return false;
+    // Native DoF composite blends blurred RGB over the scene using alpha = CoC; skip if blend is disabled.
+    if ((replay_host_color_info().blend_enable_mask & 1u) == 0u) return false;
+    // Do not synthesize a fallback blur radius if native bokeh Pass 1 did not run this frame or requested zero blur (#273).
+    if (!g_pbr_dof_step_seen || (g_pbr_dof_step_uv * 6.0f) < 0.0005f) return false;
     Texture* target = replay_host_color_tex(0);
     if (!target || !tex_gpu(target)) return false;
 
@@ -1481,10 +1488,8 @@ bool replay_pbr_dof_replace_draw(const ProgLayout& pl) {
     // Match native FClamp(abs(z - focus) * inv_range, 0, 1): non-positive inv_range produces zero CoC.
     if (coc[1] <= 1e-6f || coc[2] <= 0.0005f) return false;
 
-    // Native Pass 1 step_uv * 6 taps reproduces 720p-equivalent bokeh disc diameter; fallback 0.011 UV (~14 px @ 720p).
-    const float radius_u = (g_pbr_dof_step_uv > 1e-5f)
-        ? std::clamp(g_pbr_dof_step_uv * 6.0f, 0.004f, 0.028f)
-        : 0.011f;
+    // Native Pass 1 step_uv * 6 taps reproduces 720p-equivalent bokeh disc diameter without inflating tiny cutscene radii (#273).
+    const float radius_u = std::clamp(g_pbr_dof_step_uv * 6.0f, 0.0005f, 0.028f);
 
     auto publish_dof_status = [&](bool replaced) {
         extras::PbrDofStatusSnapshot st{};

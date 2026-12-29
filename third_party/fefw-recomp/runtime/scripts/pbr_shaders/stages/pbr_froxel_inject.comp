@@ -181,10 +181,17 @@ void main() {
     bool reset_hist = (mod(pc.vol_misc.w, 2.0) > 0.5);
     int n_pts = clamp(int(ubo.engine_char_dir.w + 0.5), 0, 8);
     if (pc.vol_params.z > 0.001 && has_cluster) {
-        float dist_a = z_near * exp(log_ratio * ((float(gid.z) + 0.25) * pc.grid_dims.w));
-        float dist_b = z_near * exp(log_ratio * ((float(gid.z) + 0.75) * pc.grid_dims.w));
-        vec3 vp_a = view_dir_u * dist_a;
-        vec3 vp_b = view_dir_u * dist_b;
+        float dist_0 = z_near * exp(log_ratio * (float(gid.z) * pc.grid_dims.w));
+        float dist_1 = z_near * exp(log_ratio * ((float(gid.z) + 1.0) * pc.grid_dims.w));
+        vec3 vp_0 = view_dir_u * dist_0;
+        vec3 vp_1 = view_dir_u * dist_1;
+        vec3 seg_d = vp_1 - vp_0;
+        float seg_len2 = max(dot(seg_d, seg_d), 1e-6);
+        float cell_w = 2.0 * dist_c * ubo.proj_xy.x / max(pc.grid_dims.x, 1.0);
+        float cell_h = 2.0 * dist_c * ubo.proj_xy.y / max(pc.grid_dims.y, 1.0);
+        float cell_z = max(dist_1 - dist_0, 0.05);
+        // Nyquist voxel-filter radius prevents sub-voxel point lights from flickering on camera movement (#272).
+        float cell_r = 0.5 * length(vec3(cell_w, cell_h, cell_z));
         vec3 ray_vs = normalize(view_dir_u);
         uint cidx = fr_cluster_idx(uv, dist_c, cl.s0[4], cl.s0[5], cl.s0[6],
                                    uintBitsToFloat(cl.s0[8]),
@@ -198,35 +205,34 @@ void main() {
         for (uint i = 0u; i < pt_cnt; ++i) {
             uint lid = fr_unpack_s2(list_off + i);
             FrPointLight pl = cl.pt[lid];
-            // Reject disabled/zero-radius lights and wide dim ambient-fill lights floating in mid-air (#272).
+            // Reject disabled/zero-radius lights and broad mid-air ambient/bounce fill lights (#272).
             if (pl.pos_rad.w <= 0.05 || pl.att_params.x <= 1e-5) continue;
             float eff_rad = min(pl.pos_rad.w, 1.0 / max(pl.att_params.x, 1e-5));
             vec3 raw_lcol = max(pl.col_inner.rgb, vec3(0.0));
             float lmax = max(raw_lcol.r, max(raw_lcol.g, raw_lcol.b));
-            if (lmax < 0.06 || (eff_rad > 18.0 && lmax < 0.40) || (eff_rad > 45.0 && lmax < 0.85)) continue;
-            // Keep halo strictly inside the light's cluster radius so froxels never clip to rectangular cluster tiles (#272).
-            float halo_rad = min(eff_rad * 0.90, clamp(eff_rad * 0.38, 0.35, 5.5));
-            float core_r2 = max(halo_rad * 0.30, 0.45);
-            core_r2 = core_r2 * core_r2;
-            float vis_ramp = smoothstep(0.06, 0.28, lmax);
+            float power_density = lmax / max(eff_rad, 1.0);
+            if (lmax < 0.12 || eff_rad > 30.0 || (eff_rad > 10.0 && power_density < 0.08) || (eff_rad > 18.0 && lmax < 0.85)) continue;
+            // Band-limit halo and core by froxel cell radius so lights glide smoothly across voxels when moving (#272).
+            float base_halo = min(eff_rad * 0.90, clamp(eff_rad * 0.38, 0.35, 5.5));
+            float halo_rad = min(eff_rad * 0.95, max(base_halo, cell_r * 1.45));
+            float core_r = max(base_halo * 0.52, 0.70);
+            float core_r2 = core_r * core_r + cell_r * cell_r;
+            float vis_ramp = smoothstep(0.12, 0.36, lmax);
             vec3 pt_col = (raw_lcol / (1.0 + lmax * 0.25)) * vis_ramp;
             float att_exp = clamp(pl.att_params.w, 0.5, 4.0);
-            float e_sum = 0.0;
-            for (int s = 0; s < 2; ++s) {
-                vec3 vp_s = (s == 0) ? vp_a : vp_b;
-                vec3 dvec = pl.pos_rad.xyz - vp_s;
-                float d = length(dvec);
-                if (d < halo_rad) {
-                    float u = d / halo_rad;
-                    float win = clamp(1.0 - u * u, 0.0, 1.0);
-                    float native_att = pow(clamp(1.0 - d * pl.att_params.x, 0.0, 1.0), att_exp);
-                    float att = (win * win * win) * native_att / (core_r2 + d * d);
-                    float pt_cos = dot(ray_vs, dvec / max(d, 1e-4));
-                    float pt_phase = mix(0.45, 0.95, clamp(pt_cos * 0.5 + 0.5, 0.0, 1.0));
-                    e_sum += att * pt_phase;
-                }
+            float t_seg = clamp(dot(pl.pos_rad.xyz - vp_0, seg_d) / seg_len2, 0.0, 1.0);
+            vec3 vp_near = vp_0 + seg_d * t_seg;
+            vec3 dvec = pl.pos_rad.xyz - vp_near;
+            float d = length(dvec);
+            if (d < halo_rad) {
+                float u = d / halo_rad;
+                float win = clamp(1.0 - u * u, 0.0, 1.0);
+                float native_att = pow(clamp(1.0 - d * pl.att_params.x, 0.0, 1.0), att_exp);
+                float att = (win * win * win) * native_att / (core_r2 + d * d);
+                float pt_cos = dot(ray_vs, dvec / max(d, 1e-4));
+                float pt_phase = mix(0.50, 0.95, clamp(pt_cos * 0.5 + 0.5, 0.0, 1.0));
+                pt_in += pt_col * (att * pt_phase);
             }
-            if (e_sum > 0.0) pt_in += pt_col * (0.5 * e_sum);
         }
         for (uint i = 0u; i < spt_cnt; ++i) {
             uint lid = fr_unpack_s2(list_off + pt_cnt + i);
@@ -235,33 +241,31 @@ void main() {
             float eff_rad = min(sl.pos_rad.w, 1.0 / max(sl.dir_invrad.w, 1e-5));
             vec3 raw_lcol = max(sl.col_inner.rgb, vec3(0.0));
             float lmax = max(raw_lcol.r, max(raw_lcol.g, raw_lcol.b));
-            if (lmax < 0.06 || (eff_rad > 22.0 && lmax < 0.40)) continue;
-            float halo_rad = min(eff_rad * 0.90, clamp(eff_rad * 0.55, 0.45, 8.0));
-            float core_r2 = max(halo_rad * 0.28, 0.45);
-            core_r2 = core_r2 * core_r2;
-            float vis_ramp = smoothstep(0.06, 0.28, lmax);
+            if (lmax < 0.10 || (eff_rad > 22.0 && lmax < 0.50)) continue;
+            float base_halo = min(eff_rad * 0.90, clamp(eff_rad * 0.55, 0.45, 8.0));
+            float halo_rad = min(eff_rad * 0.95, max(base_halo, cell_r * 1.45));
+            float core_r = max(base_halo * 0.45, 0.65);
+            float core_r2 = core_r * core_r + cell_r * cell_r;
+            float vis_ramp = smoothstep(0.10, 0.32, lmax);
             vec3 pt_col = (raw_lcol / (1.0 + lmax * 0.25)) * vis_ramp;
             float att_exp = clamp(sl.cone_params.w, 0.5, 4.0);
-            float e_sum = 0.0;
-            for (int s = 0; s < 2; ++s) {
-                vec3 vp_s = (s == 0) ? vp_a : vp_b;
-                vec3 dvec = sl.pos_rad.xyz - vp_s;
-                float d = length(dvec);
-                if (d < halo_rad && d > 1e-4) {
-                    vec3 L_vs = dvec / d;
-                    float cone = clamp((dot(L_vs, sl.dir_invrad.xyz) - sl.cone_params.x) * sl.cone_params.y, 0.0, 1.0);
-                    if (cone > 0.01) {
-                        float u = d / halo_rad;
-                        float win = clamp(1.0 - u * u, 0.0, 1.0);
-                        float native_att = pow(clamp(1.0 - d * sl.dir_invrad.w, 0.0, 1.0), att_exp);
-                        float att = (win * win * win) * native_att / (core_r2 + d * d) * cone;
-                        float pt_cos = dot(ray_vs, L_vs);
-                        float pt_phase = mix(0.45, 0.95, clamp(pt_cos * 0.5 + 0.5, 0.0, 1.0));
-                        e_sum += att * pt_phase;
-                    }
+            float t_seg = clamp(dot(sl.pos_rad.xyz - vp_0, seg_d) / seg_len2, 0.0, 1.0);
+            vec3 vp_near = vp_0 + seg_d * t_seg;
+            vec3 dvec = sl.pos_rad.xyz - vp_near;
+            float d = length(dvec);
+            if (d < halo_rad && d > 1e-4) {
+                vec3 L_vs = dvec / d;
+                float cone = clamp((dot(L_vs, sl.dir_invrad.xyz) - sl.cone_params.x) * sl.cone_params.y, 0.0, 1.0);
+                if (cone > 0.01) {
+                    float u = d / halo_rad;
+                    float win = clamp(1.0 - u * u, 0.0, 1.0);
+                    float native_att = pow(clamp(1.0 - d * sl.dir_invrad.w, 0.0, 1.0), att_exp);
+                    float att = (win * win * win) * native_att / (core_r2 + d * d) * cone;
+                    float pt_cos = dot(ray_vs, L_vs);
+                    float pt_phase = mix(0.50, 0.95, clamp(pt_cos * 0.5 + 0.5, 0.0, 1.0));
+                    pt_in += pt_col * (att * pt_phase);
                 }
             }
-            if (e_sum > 0.0) pt_in += pt_col * (0.5 * e_sum);
         }
         float dens_scale = mix(0.45, 1.45, clamp(pc.vol_params.x * 0.5, 0.0, 1.0));
         vec3 pt_scat = pt_in * (0.12 * pc.vol_params.z * dens_scale);
@@ -320,11 +324,11 @@ void main() {
             float pt = log(clamp(prev_dist, z_near, z_far) / z_near) / log_ratio;
             if (all(greaterThanEqual(puv, vec2(0.0))) && all(lessThanEqual(puv, vec2(1.0))) && pt >= 0.0 && pt <= 1.0) {
                 vec4 prev_val = textureLod(u_froxel_prev, vec3(puv, pt), 0.0);
-                // Adaptive temporal blend: keep 0.14 stability on static shafts, respond quickly on pulsing lights (#272).
+                // Adaptive temporal blend: keep 0.14 stability on static/moving shots, respond on strong pulsing lights (#272).
                 float prev_l = dot(prev_val.rgb, vec3(0.2126, 0.7152, 0.0722));
                 float cur_l  = dot(cur_val.rgb,  vec3(0.2126, 0.7152, 0.0722));
                 float rel_diff = abs(cur_l - prev_l) / max(max(cur_l, prev_l), 0.002);
-                float alpha = mix(0.14, 0.65, smoothstep(0.15, 0.85, rel_diff));
+                float alpha = mix(0.14, 0.48, smoothstep(0.30, 1.20, rel_diff));
                 cur_val = mix(prev_val, cur_val, alpha);
             }
         }

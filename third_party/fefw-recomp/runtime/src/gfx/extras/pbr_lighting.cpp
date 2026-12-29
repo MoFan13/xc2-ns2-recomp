@@ -4840,7 +4840,7 @@ bool pbr_run_dof(void* gfx_device, VkCommandBuffer cb,
     const PbrDebugLive dbg = pbr_debug_live();
     const PbrGen2LightingLive light_live = pbr_gen2_lighting_live();
     const float rad_scale = std::clamp(light_live.dof_radius_scale, 0.50f, 1.50f);
-    const float eff_ru = std::clamp(radius_u * rad_scale, 0.002f, 0.036f);
+    const float eff_ru = std::clamp(radius_u * rad_scale, 0.0005f, 0.036f);
     const float aspect = static_cast<float>(scene_extent.width) / static_cast<float>(std::max(scene_extent.height, 1u));
     const float eff_rv = eff_ru * aspect;
     const float split_x = std::clamp(dbg.split_x, 0.0f, 1.0f);

@@ -42,7 +42,7 @@ void main() {
         return;
     }
 
-    float z0 = decode_z24(texelFetch(u_depth24, p, 0).rgb);
+    float z0 = decode_z24(textureLod(u_depth24, uv, 0.0).rgb);
     float coc0 = eval_coc(z0);
     vec2 max_rad = vec2(pc.params.x, pc.params.y);
     float z_eps = max(z0 * 0.025, 0.06);
