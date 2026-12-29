@@ -205,6 +205,7 @@ constexpr size_t kCacheMax = 20;   // the game's dynamic-resolution ladder, plus
 
 struct History {
     Img img[2];
+    Img out;             // opaque (alpha = 1.0) copy written alongside history_out for blit_out()
     uint32_t cur = 0;    // the image the next pass writes
     bool valid = false;  // the other one holds a picture
     VkExtent2D size = {};
@@ -252,6 +253,7 @@ void destroy_images(NetGpu& n) {
     n.cache.clear();
     for (Img& i : n.hist.img)
         if (i.img) device().destroy_image(i.img);
+    if (n.hist.out.img) device().destroy_image(n.hist.out.img);
     for (Img& i : n.sdk)
         if (i.img) device().destroy_image(i.img);
     if (n.dump.img) device().destroy_image(n.dump.img);
@@ -865,7 +867,8 @@ void dlss_replay(gpu::Frame& f, Obj* o) {
     extras::Taau* t = extras::Taau::get(device());
     if (!t) return;
     if (!ensure(n, h.img[0], out_img, VK_FORMAT_R16G16B16A16_SFLOAT, "dlss history") ||
-        !ensure(n, h.img[1], out_img, VK_FORMAT_R16G16B16A16_SFLOAT, "dlss history"))
+        !ensure(n, h.img[1], out_img, VK_FORMAT_R16G16B16A16_SFLOAT, "dlss history") ||
+        !ensure(n, h.out, out_img, VK_FORMAT_R16G16B16A16_SFLOAT, "dlss taau output"))
         return;
     if (h.size.width != out_img.width || h.size.height != out_img.height) {
         h.size = out_img;
@@ -877,16 +880,18 @@ void dlss_replay(gpu::Frame& f, Obj* o) {
     gpu::memory_barrier(f.cb);
     to_general(f, h.img[0]);
     to_general(f, h.img[1]);
+    to_general(f, h.out);
     Img& dst = h.img[h.cur];
     Img& src = h.img[h.cur ^ 1u];
     tf.history_in = src.img.view;
     tf.history_out = dst.img.view;
+    tf.out_color = h.out.img.view;
     tf.out = out_img;
     tf.reset = reset;
     tf.spatial = u == Upscaler::Bilinear;
     t->record(f.cb, set, tf);
     gpu::memory_barrier(f.cb);
-    blit_out(f, dst.img, out, ro);
+    blit_out(f, h.out.img, out, ro);
     h.cur ^= 1u;
     h.valid = !tf.spatial;
     n.sdk_valid = false;

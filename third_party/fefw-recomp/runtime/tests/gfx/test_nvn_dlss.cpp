@@ -523,7 +523,7 @@ NXTEST(constant_picture_fills_the_output) {
                 for (int x = 0; x < 64; ++x) {
                     float px[4];
                     ps.at(x, y, px);
-                    worst = std::max({worst, std::fabs(px[0] - 0.5f), std::fabs(px[1] - 0.25f), std::fabs(px[2] - 0.125f)});
+                    worst = std::max({worst, std::fabs(px[0] - 0.5f), std::fabs(px[1] - 0.25f), std::fabs(px[2] - 0.125f), std::fabs(px[3] - 1.0f)});
                 }
             std::printf("    output %s, frame %d: worst channel error %.5f\n", fmt == NVN_FORMAT_RGBA8 ? "RGBA8" : "RGBA16F", frame, worst);
             CHECK(worst < (fmt == NVN_FORMAT_RGBA8 ? 2.5f / 255.0f : 2e-3f));
@@ -727,4 +727,48 @@ NXTEST(history_reset_is_honoured) {
     std::printf("    mean distance from grey after the checkerboard appears: %.4f with the reset, %.4f without\n", dev[0], dev[1]);
     CHECK(dev[0] > 0.2);
     CHECK(dev[1] < 0.5 * dev[0]);
+}
+
+// TAAU keeps its accumulated sample weight in the history image's alpha channel, never in the game's output texture. Even on a reset frame,
+// out-of-bounds reprojection (fast camera pan/rotation), or sudden disocclusion (where history weight drops to 0 and wmax < 1), the output
+// alpha must stay 1.0 for both RGBA8 (SDR) and RGBA16F (HDR) targets so SRC_ALPHA compositing passes (e.g. XC2 Blade Resonance) do not
+// darken newly-exposed edges or disoccluded silhouettes.
+NXTEST(taau_output_alpha_is_always_opaque) {
+    App app;
+    App::Opts o;
+    o.width = 64;
+    o.height = 64;
+    REQUIRE(app.init(o));
+    for (int fmt : {static_cast<int>(NVN_FORMAT_RGBA8), static_cast<int>(NVN_FORMAT_RGBA16F)}) {
+        Pass ps(app, 32, 32, 64, 64, fmt);
+        REQUIRE(ps.ok());
+        REQUIRE(ps.init(0));
+        auto check_alpha = [&](const char* phase) {
+            float min_a = 1e9f, max_a = -1e9f;
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x) {
+                    float px[4];
+                    ps.at(x, y, px);
+                    min_a = std::min(min_a, px[3]);
+                    max_a = std::max(max_a, px[3]);
+                }
+            std::printf("    %s (%s): alpha range [%.5f, %.5f]\n", fmt == NVN_FORMAT_RGBA8 ? "RGBA8" : "RGBA16F", phase, min_a, max_a);
+            CHECK(std::fabs(min_a - 1.0f) < 1e-3f);
+            CHECK(std::fabs(max_a - 1.0f) < 1e-3f);
+        };
+        // 1. Reset frame with non-zero jitter (hw = 0, total = wmax < 1)
+        ps.set_color(std::vector<float>(32 * 32 * 4, 0.4f));
+        ps.evaluate(0.312f, -0.352f, true);
+        check_alpha("reset");
+        // 2. Fast camera pan pushing left/bottom edges out of [0, 1] UV bounds (hw = 0 at edges, hw > 1 inside)
+        for (int i = 0; i < 4; ++i) ps.evaluate(-0.25f, 0.25f, false, -0.25f, 0.25f);
+        check_alpha("oob_pan");
+        // 3. Sudden disocclusion / color jump (clip_box rejects history -> hw = 0 -> total = wmax < 1)
+        ps.set_color(std::vector<float>(32 * 32 * 4, 0.9f));
+        ps.evaluate(0.375f, 0.375f, false, 0.0f, 0.0f);
+        check_alpha("disocclusion");
+        ps.d.n_finalize(ps.net());
+    }
+    const auto v = app.validation();
+    CHECK_EQ(v.errors, 0ull);
 }

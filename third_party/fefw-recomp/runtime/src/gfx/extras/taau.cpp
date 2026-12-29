@@ -98,7 +98,7 @@ bool Taau::init() {
         li.pBindings = b;
         return vkCreateDescriptorSetLayout(d, &li, nullptr, out) == VK_SUCCESS;
     };
-    if (!make_layout(5, 1, &set_layout_) || !make_layout(3, 3, &prep_set_layout_) || !make_layout(0, 1, &alpha_set_layout_)) return false;
+    if (!make_layout(5, 2, &set_layout_) || !make_layout(3, 3, &prep_set_layout_) || !make_layout(0, 1, &alpha_set_layout_)) return false;
 
     auto make_pipe = [&](VkDescriptorSetLayout sl, uint32_t push, const uint32_t* code, size_t code_size, VkPipelineLayout* pl, VkPipeline* pipe) {
         VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, push};
@@ -148,14 +148,16 @@ void Taau::record(VkCommandBuffer cb, VkDescriptorSet set, const TaauFrame& f) {
     // an absent mask binds the colour view (valid, never read: the mask flag is off)
     const VkImageView mask = f.mask ? f.mask : f.color;
     const VkImageLayout mask_layout = f.mask ? f.mask_layout : f.color_layout;
-    const VkDescriptorImageInfo ii[6] = {{nearest_, f.color, f.color_layout},
+    const VkImageView out_color = f.out_color ? f.out_color : f.history_out;
+    const VkDescriptorImageInfo ii[7] = {{nearest_, f.color, f.color_layout},
                                          {nearest_, f.depth, f.depth_layout},
                                          {nearest_, f.motion, f.motion_layout},
                                          {nearest_, mask, mask_layout},
                                          {linear_, f.history_in, VK_IMAGE_LAYOUT_GENERAL},
-                                         {VK_NULL_HANDLE, f.history_out, VK_IMAGE_LAYOUT_GENERAL}};
-    VkWriteDescriptorSet w[6];
-    for (uint32_t i = 0; i < 6; ++i) {
+                                         {VK_NULL_HANDLE, f.history_out, VK_IMAGE_LAYOUT_GENERAL},
+                                         {VK_NULL_HANDLE, out_color, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet w[7];
+    for (uint32_t i = 0; i < 7; ++i) {
         w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         w[i].dstSet = set;
         w[i].dstBinding = i;
@@ -163,7 +165,7 @@ void Taau::record(VkCommandBuffer cb, VkDescriptorSet set, const TaauFrame& f) {
         w[i].descriptorType = i < 5 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         w[i].pImageInfo = &ii[i];
     }
-    vkUpdateDescriptorSets(dev_->device(), 6, w, 0, nullptr);
+    vkUpdateDescriptorSets(dev_->device(), 7, w, 0, nullptr);
     TaauPush p = {};
     copy2(p.in_size, f.in_size);
     copy2(p.in_base, f.in_base);
