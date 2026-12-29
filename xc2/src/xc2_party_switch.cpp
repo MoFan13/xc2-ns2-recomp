@@ -746,6 +746,36 @@ bool restore_pre_battle_leader(::Ctx* c, uint64_t req, const LeaderSafetyInput& 
     return true;
 }
 
+// In base XC2, attempting to draw a weapon / initiate combat while a Blade leads (type 4) causes the engine's
+// battle-start path (f_71003080f0) to abort the attack and leave the Driver uncontrollable (#301). Checked every
+// frame with a zero-guest-call fast path; hands lead back to the slot-0 Driver in place as soon as weapon_drawn flips.
+bool guard_blade_battle_entry(::Ctx* c) {
+    if (!game::lead_weapon_drawn(g_main_base)) return false;
+    if (!is_cycle_state_ready(false) || queued_party_tasks() != 0) return false;
+    const uint64_t req = request_buffer_below_sp(c);
+    if (!req) return false;
+
+    const ::Ctx saved = *c;
+    c->x[31] = req;
+    bool acted = false;
+    const GameMode mode = query_game_mode(c);
+    if (!mode.ira && !mode.in_battle) {
+        const int active = init_party_change_request(c, req);
+        const LeaderSafetyInput in = read_leader_safety_input(c, req, active);
+        if (should_handoff_blade_on_weapon_draw(mode.ira, mode.in_battle, true, in.cur_leader_type)) {
+            capture_spawn_positions(c, req, req + 0x240ull);
+            g_pre_battle = snapshot_leader(in);
+            const uint32_t task_id = enqueue_party_change_leader(c, req, kLeaderTypeDriver, 0u);
+            g_orphan_check_countdown = 30;
+            NXLOG_I("party", "blade leader %u entered battle stance: handing lead to driver %u (task=%u)",
+                    in.cur_leader_id, in.drivers[0], task_id);
+            acted = true;
+        }
+    }
+    *c = saved;
+    return acted;
+}
+
 // Runs on a timer outside battle. After a battle it restores the pre-battle leader. It also repairs a leading Blade the story
 // took out of the party with no keypress (Pyra and Mythra swap around the ch.2 boss); Blade leaders only, since stock play
 // never has one and a Driver orphan is left to the keypress path.
@@ -1073,7 +1103,7 @@ void wrap_game_applet_update(::Ctx* c) {
         if (feature_on) {
             const auto mode = static_cast<CycleMode>(g_cycle_req.exchange(0, std::memory_order_acq_rel));
             if (mode != CycleMode::None) try_cycle_leader(c, mode);
-            else guard_orphan_blade_leader(c);
+            else if (!guard_blade_battle_entry(c)) guard_orphan_blade_leader(c);
             update_lb_hud(c, ready);
         } else if (g_restore_pending.load(std::memory_order_relaxed)) {
             restore_stock_state(c);

@@ -303,6 +303,17 @@ inline bool stock_restore_needed(const LeaderSafetyInput& in) {
     return in.cur_leader_type != kLeaderTypeDriver || stock_lead_slot(in) != 0;
 }
 
+// In base XC2 (non-Torna), a Blade field leader (type 4) cannot draw a weapon into combat cleanly: the engine's
+// battle-start check (f_71003080f0 / f_710031bdd0) leaves PartyManager's leader_type at 4, sets BtlObj flag bit 28,
+// aborts the attack, drops aggro, and leaves the Driver uncontrollable until a PartyChange restores type 3 (#301).
+// Hand the lead back to the slot-0 Driver immediately when battle stance (weapon drawn) starts outside battle.
+inline bool should_handoff_blade_on_weapon_draw(bool is_ira,
+                                                bool in_battle,
+                                                bool weapon_drawn,
+                                                uint32_t cur_leader_type) {
+    return !is_ira && !in_battle && weapon_drawn && cur_leader_type == kLeaderTypeBlade;
+}
+
 // One GameApplet tick of the party_switch toggle: switching it off leaves a restore pending until stock state is back,
 // and switching it on again drops the pending restore.
 inline bool next_restore_pending(bool was_enabled, bool enabled, bool pending) {

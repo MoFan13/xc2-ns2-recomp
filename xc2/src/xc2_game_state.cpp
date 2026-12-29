@@ -119,6 +119,44 @@ bool battle_scene_active(uint64_t mb) {
     return safe_read(mb + 0x10708e8ull, obj) && obj && safe_read(obj + 0x148ull, flags) && (flags & 2u);
 }
 
+// True when the lead player's BtlObj::isBattleStance() (+0xF00 bit 0, set in f_7100029d00 on weapon draw) is set.
+bool lead_weapon_drawn(uint64_t mb) {
+    if (!mb) return false;
+    constexpr uint64_t kBtlMainSingleton   = 0x0e96178ull;  // -> +0x10 fallback lead player handle
+    constexpr uint64_t kBtlObjMgrSingleton = 0x0e99850ull;  // -> +0x67910 count, +0x678B0 idx[], +0x20 + idx*0x11D0
+
+    uint64_t lead_handle = ~0ull;
+    uint64_t form = 0;
+    if (safe_read(mb + kFormationSingleton, form)) {
+        safe_read(form + 0x1a8ull, lead_handle);
+    }
+    if (lead_handle == ~0ull || lead_handle == 0ull) {
+        uint64_t btl_main = 0;
+        if (safe_read(mb + kBtlMainSingleton, btl_main)) {
+            safe_read(btl_main + 0x10ull, lead_handle);
+        }
+    }
+    if (lead_handle == ~0ull || lead_handle == 0ull) return false;
+
+    uint64_t mgr = 0;
+    uint32_t count = 0;
+    if (!safe_read(mb + kBtlObjMgrSingleton, mgr) || !safe_read(mgr + 0x67910ull, count)) return false;
+    if (count == 0u || count > 93u || !nxrt::mem::is_mapped(mgr + 0x678b0ull, count)) return false;
+
+    uint8_t indices[93];
+    std::memcpy(indices, reinterpret_cast<const void*>(mgr + 0x678b0ull), count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t slot = indices[i];
+        if (slot > 92u) continue;
+        const uint64_t obj = mgr + 0x20ull + static_cast<uint64_t>(slot) * 0x11d0ull;
+        uint64_t h = 0;
+        if (!safe_read(obj + 0x118ull, h) || h != lead_handle) continue;
+        uint8_t stance = 0;
+        return safe_read(obj + 0xf00ull, stance) && ((stance & 1u) != 0u);
+    }
+    return false;
+}
+
 bool is_torna(uint64_t mb) {
     uint32_t mode = 0;
     const auto obj = mb ? deref_ptr(mb + 0x0f26a78ull) : 0;

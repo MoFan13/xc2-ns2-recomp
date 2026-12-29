@@ -772,6 +772,19 @@ void test_blade_cycle_rex_mythra_active() {
     EXPECT_EQ(after.blade_index, kMythraBladeSlot);
 }
 
+void test_blade_weapon_draw_handoff() {
+    // Base XC2, outside battle, Blade leading + weapon drawn -> must hand off to Driver (#301).
+    EXPECT_TRUE(should_handoff_blade_on_weapon_draw(false, false, true, kLeaderTypeBlade));
+    // Driver leading -> no handoff needed.
+    EXPECT_TRUE(!should_handoff_blade_on_weapon_draw(false, false, true, kLeaderTypeDriver));
+    // Weapon sheathed -> Blade stays leading on the field.
+    EXPECT_TRUE(!should_handoff_blade_on_weapon_draw(false, false, false, kLeaderTypeBlade));
+    // Already in active battle -> never enqueue a field PartyChange.
+    EXPECT_TRUE(!should_handoff_blade_on_weapon_draw(false, true, true, kLeaderTypeBlade));
+    // Torna/Ira -> Blades fight natively as vanguard, never interfere.
+    EXPECT_TRUE(!should_handoff_blade_on_weapon_draw(true, false, true, kLeaderTypeBlade));
+}
+
 int main() {
     test_special_hud_bijection();
     test_select_next_alive_driver();
@@ -788,6 +801,7 @@ int main() {
     test_field_switch_hud_and_portraits();
     test_after_battle_restores_who_started_it();
     test_blade_cycle_rex_mythra_active();
+    test_blade_weapon_draw_handoff();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "party_logic tests: %d failure(s)\n", g_failures);

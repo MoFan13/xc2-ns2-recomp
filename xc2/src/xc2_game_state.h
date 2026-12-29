@@ -52,6 +52,7 @@ bool is_event_active();
 constexpr int kModeBitMercAssault = 9;
 bool battle_mode_active();
 bool battle_scene_active(uint64_t mb);
+bool lead_weapon_drawn(uint64_t mb);
 bool is_torna(uint64_t mb);
 
 // Why the field cannot take a party change right now (checked in this order, Mercenary Assault first).
