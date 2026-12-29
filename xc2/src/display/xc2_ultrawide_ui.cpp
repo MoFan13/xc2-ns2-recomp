@@ -143,7 +143,10 @@ bool rect(RecordState& s, bool viewport, float* r) {
         changed = true;
     }
     if (do_scale && is_map) {
-        const float anchor_x = (do_fit && edges) ? float(g.base_w) : (do_fit ? (uw::offset(float(g.base_w), float(g.base_h), 0) + canvas) : float(g.base_w));
+        const float anchor_x = (do_fit && edges) ? float(g.base_w)
+                             : do_fit            ? (uw::offset(float(g.base_w), float(g.base_h), 0) + canvas)
+                             : wide              ? canvas
+                                                 : float(g.base_w);
         r[0] = anchor_x - (anchor_x - r[0]) * sc;
         r[1] = r[1] * sc;
         r[2] *= sc;
@@ -161,11 +164,11 @@ void set_ui_scale_live(float scale) {
 }
 void arm_ultrawide_ui(uint64_t base, int width, int height) {
     trace = enabled("XC2_UW_TRACE");
-    const bool fit = nxrt::config_get_bool("xc2", "uw_ui_fit", false);
+    const bool fit = nxrt::config_get_bool("xc2", "uw_ui_fit", true);
     const float raw_scale = static_cast<float>(nxrt::config_get_double("xc2", "ui_scale", 1.0));
     const float init_scale = std::clamp(std::isfinite(raw_scale) ? raw_scale : 1.0f, 0.50f, 1.25f);
     hud_scale.store(init_scale, std::memory_order_relaxed);
-    edges = nxrt::config_get_bool("xc2", "uw_ui_edges", false);
+    edges = nxrt::config_get_bool("xc2", "uw_ui_edges", true);
     main_base = base;
     hooks = {fit, target, uniform, rect, present};
     record_hooks = &hooks;
