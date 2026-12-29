@@ -1,3 +1,4 @@
+import { getVersion } from '@tauri-apps/api/app';
 import { api, esc, icon, refreshIcons, toast, errText, VOICE_LANG_NAMES } from '../util.js';
 import { t } from '../i18n.js';
 import { statusText, stepTitle } from '../rusttext.js';
@@ -53,6 +54,12 @@ export async function render(el, ctx) {
   const modsSnap = ov.repo_ok ? await api('list_mods').catch(() => null) : null;
   let voiceStatus = ov.repo_ok ? await api('voice_subtitles_status').catch(() => null) : null;
   let status = await api('game_status');
+  let appVersion = '0.6.0';
+  try {
+    appVersion = await getVersion();
+  } catch {
+    appVersion = '0.6.0';
+  }
   // Linux: fefw.exe as a non-Steam game (steam.rs)
   let steam = await api('steam_status').catch(() => ({ available: false }));
   let addingSteam = false;
@@ -96,7 +103,7 @@ export async function render(el, ctx) {
               : `<button class="btn primary big" id="play" ${ready && !running ? '' : 'disabled'}>${icon('play')}${esc(t(running ? 'play.running' : 'play.title'))}</button>
                  ${statusChip(status)}`
           }
-          <button class="btn" id="open-whatsnew" style="padding: 5px 11px; font-size: 0.85em;">${icon('sparkles')}${esc(t('play.whatsNew'))}</button>
+          <button class="btn" id="open-whatsnew" style="padding: 5px 11px; font-size: 0.85em;">${icon('sparkles')}${esc(t('play.whatsNew', { version: appVersion }))}</button>
         </div>
         <div class="banner love">${icon('heart')}<div>${esc(t('play.supportOfficial'))}</div></div>
         ${reportHtml(status)}
