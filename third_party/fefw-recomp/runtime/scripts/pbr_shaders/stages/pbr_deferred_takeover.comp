@@ -278,11 +278,14 @@ void main() {
     vec3 final_rt1 = max(out_rt1, vec3(0.0));
 
     // Preserve pre-deferred 7-MRT RT5/RT6 self-emissive (e.g. Uraya glowing blue flora pods & crystals
-    // written to loc 5 -> RT0 and loc 6 -> RT1 under stencil 0xCB before DrShdLgtClustered's ONE/ONE ADD pass).
+    // written to loc 5 -> RT0 and loc 6 -> RT1 under stencil 0xCB before DrShdLgtClustered's ONE/ONE ADD pass)
+    // AND 6-MRT RT5 pre-lit / baked-lighting surfaces (e.g. Torna DLC title screen ma47a pillars & palace
+    // drawn by aac97956 with COL.rgb = 0 and baked lighting written directly to loc 5 -> RT0 without loc 6 -> RT1).
     vec3 live_rt1 = ((tex_mask & kTexLiveRt1) != 0u) ? max(texelFetch(u_def_live_rt1, p, 0).rgb, vec3(0.0)) : vec3(0.0);
     vec3 pre_rt6 = max(live_rt1 - final_rt1, vec3(0.0));
     float pre_rt6_peak = max(pre_rt6.r, max(pre_rt6.g, pre_rt6.b));
-    if (pre_rt6_peak > 1e-5 || eff_emissive > 0.02 || mat_class == 3u) {
+    float gcol_peak = max(gcol.r, max(gcol.g, gcol.b));
+    if (pre_rt6_peak > 1e-5 || eff_emissive > 0.02 || mat_class == 3u || gcol_peak < 1e-4) {
         vec3 orig_c = max(texelFetch(u_orig_hdr, p, 0).rgb, vec3(0.0));
         final_rt0 = max(final_rt0, orig_c);
     }

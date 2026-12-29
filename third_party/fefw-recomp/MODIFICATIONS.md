@@ -743,3 +743,7 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
 ## 2026-12-29 - Scale clip-space screen-door dither-atlas shaders by render_scale[0] (#293)
 
 - In `runtime/src/gfx/nvn/nvn_spirv_patch.{h,cpp}` and `runtime/src/gfx/nvn/nvn_pipeline.cpp`, add `spirv_scale_screen_dither()`: matches fragment shaders that sample a screen-space dither-mask atlas from clip-space coordinates (`fma(ndc_x, 0.5, 0.5) * ubo.x -> fract` and `fma(ndc_y, -0.5, 0.5) * ubo.y -> fract` before `OpKill`, e.g. XC2 fur/hair/foliage 4x4 dithered alpha) and multiplies the two tile coordinates by `support_buffer.render_scale[0]` so dither cells stay 1x1 physical pixels at scaled resolutions (fixing 3x3 macro-block checkerboard holes on Azurda's fur at 4K while remaining bit-identical at scale 1.0). Added synthetic and real-cache `spirv-val` tests in `runtime/tests/gfx/test_nvn_spirv_patch.cpp`.
+
+## 2026-12-29 - Preserve 6-MRT pre-lit RT5 surfaces during PBR deferred takeover (Torna DLC title screen)
+
+- In `runtime/scripts/pbr_shaders/stages/pbr_deferred_takeover.comp`, extend the pre-deferred RT0 preservation guard (`max(final_rt0, orig_c)`) to cover zero-albedo (`gcol_peak < 1e-4`) 6-MRT pre-lit/baked-lighting surfaces (such as Torna DLC title screen `ma47a` pillars and palace drawn by `aac97956073508f0` with `COL.rgb = 0` and baked lighting written directly to `loc 5 -> RT0` without `loc 6 -> RT1`). Regenerated `pbr_shaders.inc` (22/22 `spirv-val` PASS).
