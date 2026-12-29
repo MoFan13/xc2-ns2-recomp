@@ -327,10 +327,11 @@ struct G {
     // site has: one tick per presented frame, and the time it ran
     std::atomic<uint64_t> boundary_frames{0}, boundary_ns{0};
 
-    // game-module live output resolution / ultrawide / render-quality hooks
+    // game-module live output resolution / ultrawide / render-quality / HUD scale hooks
     std::mutex live_res_mu;
     LiveResolutionCallback live_res_cb;
     LiveResolutionQuery live_res_query;
+    LiveUiScaleCallback live_ui_scale_cb;
 };
 
 SelfTestHost* selftest_host();      // defined after the settings page host
@@ -518,6 +519,10 @@ Game3dSettings hydrate_game3d_from_config() {
         for (char& c : uw) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         r.ultrawide = (uw == "off" || uw == "0" || uw == "false") ? "off" : "auto";
     }
+    {
+        const double raw = config_get_double("xc2", "ui_scale", 1.0);
+        r.ui_scale = std::clamp(std::isfinite(raw) ? raw : 1.0, 0.50, 1.25);
+    }
     std::string cap = config_get_str("nvn", "mirror_capture", "auto");
     for (char& c : cap) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     r.capture = cap == "auto" ? "auto" : (cap == "1" || cap == "on" || cap == "true" || cap == "yes") ? "on" : "off";
@@ -604,6 +609,16 @@ void apply_game3d_settings(const Game3dSettings& old_g, const Game3dSettings& g3
         if (!config_write("xc2", "ultrawide", g3d.ultrawide, &err)) NXLOG_W(kTag, "cannot persist [xc2] ultrawide to nxrt.ini: %s", err.c_str());
         else NXLOG_I(kTag, "ultrawide -> %s saved to nxrt.ini (%s)", g3d.ultrawide.c_str(),
                      applied_uw_live ? "applied live" : "takes effect on restart");
+    }
+    if (std::fabs(g3d.ui_scale - old_g.ui_scale) > 1e-4) {
+        const double clamped = std::clamp(std::isfinite(g3d.ui_scale) ? g3d.ui_scale : 1.0, 0.50, 1.25);
+        preview_live_ui_scale(clamped);
+        std::string err;
+        char sbuf[32];
+        std::snprintf(sbuf, sizeof sbuf, "%.2f", clamped);
+        if (!config_write("xc2", "ui_scale", sbuf, &err)) NXLOG_W(kTag, "cannot persist [xc2] ui_scale to nxrt.ini: %s", err.c_str());
+        else NXLOG_I(kTag, "ui_scale -> %s saved to nxrt.ini (%s)", sbuf,
+                     has_live_ui_scale_callback() ? "applied live" : "takes effect on restart");
     }
     // The mode is stored as intent: the runtime derives the scales and the lock from it and [am] resolution at start-up
     // (nxrt/render_quality.h), so changing the output resolution here or in the launcher cannot leave the scales of another output.
@@ -1854,6 +1869,7 @@ void stop() {
         std::lock_guard<std::mutex> lk(st.live_res_mu);
         st.live_res_cb = {};
         st.live_res_query = {};
+        st.live_ui_scale_cb = {};
     }
     st.limiter.set_pre_frame_hook(nullptr, nullptr);
     st.started = false;
@@ -2069,6 +2085,28 @@ void set_live_resolution_query(LiveResolutionQuery q) {
     G& st = g();
     std::lock_guard<std::mutex> lk(st.live_res_mu);
     st.live_res_query = std::move(q);
+}
+
+void set_live_ui_scale_callback(LiveUiScaleCallback cb) {
+    G& st = g();
+    std::lock_guard<std::mutex> lk(st.live_res_mu);
+    st.live_ui_scale_cb = std::move(cb);
+}
+
+bool has_live_ui_scale_callback() {
+    G& st = g();
+    std::lock_guard<std::mutex> lk(st.live_res_mu);
+    return static_cast<bool>(st.live_ui_scale_cb);
+}
+
+void preview_live_ui_scale(double scale) {
+    LiveUiScaleCallback cb;
+    {
+        G& st = g();
+        std::lock_guard<std::mutex> lk(st.live_res_mu);
+        cb = st.live_ui_scale_cb;
+    }
+    if (cb) cb(static_cast<float>(std::clamp(std::isfinite(scale) ? scale : 1.0, 0.50, 1.25)));
 }
 
 void frame_boundary_tick() {

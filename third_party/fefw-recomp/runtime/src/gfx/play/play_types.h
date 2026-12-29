@@ -254,6 +254,8 @@ bool resolve_live_output_height(const std::string& out_res, int* out_h = nullptr
 bool can_apply_resolution_live(const std::string& out_res, int res_preset, const std::string& ultrawide);
 // Effective output width/height for the F1 Graphics preview line (reflects 16:10 / 21:9 / 24:10 / 32:9 when ultrawide != "off").
 void resolve_preview_output_size(const std::string& out_res, const std::string& ultrawide, int* out_w, int* out_h);
+// Immediately preview a live HUD scale change when the game module registered a callback.
+void preview_live_ui_scale(double scale);
 
 struct Game3dSettings {
     // Index into kRenderQuality: 0 native (100% / DLAA) .. 4 Ultra Performance, 5 console. Saved as [upscale] render_quality; restart.
@@ -264,6 +266,7 @@ struct Game3dSettings {
     std::string dlss_preset = "default";   // [dlss] preset: "default" | "J" | "K" | "L" | "M" (live)
     std::string out_res;                   // [am] resolution ("", "1920x1080", "3440x1440", ...); empty = auto display/window (restart)
     std::string ultrawide = "auto";        // [xc2] ultrawide: "auto" | "off" (restart)
+    double ui_scale = 1.0;                 // [xc2] ui_scale: 0.50..1.25 (live via LiveUiScaleCallback)
     std::string capture = "auto";          // [nvn] mirror_capture: "auto" | "on" | "off" (restart)
 };
 

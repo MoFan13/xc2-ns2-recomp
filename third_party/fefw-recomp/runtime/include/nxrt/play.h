@@ -146,6 +146,11 @@ bool has_live_resolution_callback();
 using LiveResolutionQuery = std::function<bool(int out_w, int out_h, const char* quality_key, bool ultrawide_auto)>;
 void set_live_resolution_query(LiveResolutionQuery q);
 
+// Optional game-module callback for live field HUD scale adjustments ([xc2] ui_scale, 0.50..1.25).
+using LiveUiScaleCallback = std::function<void(float scale)>;
+void set_live_ui_scale_callback(LiveUiScaleCallback cb);
+bool has_live_ui_scale_callback();
+
 // Counters for the tests and the log.
 struct Stats {
     uint64_t frames = 0;                    // Update hook calls

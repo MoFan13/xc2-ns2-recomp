@@ -93,6 +93,16 @@ const SECTIONS = [
           return (s === 'off' || s === '0' || s === 'false') ? 'off' : 'auto';
         },
         hint: 'settings.ultrawide.hint' },
+      { id: 'ui_scale', type: 'select', label: 'settings.uiScale.label', sec: 'xc2', key: 'ui_scale', def: '1.00',
+        options: [['0.60', '60%'], ['0.70', '70%'], ['0.75', '75%'], ['0.80', '80%'], ['0.85', '85%'],
+          ['0.90', '90%'], ['0.95', '95%'], ['1.00', '100%'], ['1.10', '110%'], ['1.20', '120%']],
+        normalize: (v) => {
+          const n = parseFloat(String(v).trim());
+          if (!Number.isFinite(n)) return '1.00';
+          const clamped = Math.max(0.50, Math.min(1.25, n));
+          return clamped.toFixed(2);
+        },
+        hint: 'settings.uiScale.hint' },
       { id: 'operation_mode', type: 'select', label: 'settings.opMode.label', sec: 'am', key: 'operation_mode', def: 'docked',
         options: [['docked', 'settings.opMode.docked'], ['handheld', 'settings.opMode.handheld']],
         hint: 'settings.opMode.hint' },

@@ -24,7 +24,7 @@ using namespace nxrt::nvn;
 uint64_t main_base;
 std::atomic<unsigned> frame{0};
 bool trace, edges;
-float hud_scale = 1.0f;
+std::atomic<float> hud_scale{1.0f};
 RecordHooks hooks;
 
 bool enabled(const char* key) {
@@ -40,10 +40,12 @@ void target(RecordState& s, int w, int h) {
 
 UiTransform uniform(RecordState& s, uint32_t, uint64_t addr, uint64_t size) {
     if (!addr || (size != 96 && size != 128 && size != 384) || s.subview) return {};
+    const float sc = hud_scale.load(std::memory_order_relaxed);
+    const bool do_scale = std::fabs(sc - 1.0f) > 1e-3f;
+    if (!hooks.fit && !do_scale && !trace) return {};
     const auto g = game_viewport_info();
     const bool wide = g.base_h && g.base_w > 1.85f * g.base_h;
     const bool do_fit = hooks.fit && wide;
-    const bool do_scale = std::fabs(hud_scale - 1.0f) > 1e-3f;
     if (!do_fit && !do_scale && !trace) return {};
     auto* c = nxrt::diag_thread_ctx();
     if (!c || c->x[30] != main_base + 0x8e7ae0) return {};
@@ -110,8 +112,8 @@ UiTransform uniform(RecordState& s, uint32_t, uint64_t addr, uint64_t size) {
         }
     }
     if (do_scale && side != 0) {
-        const float sx = k * hud_scale;
-        const float sy = hud_scale;
+        const float sx = k * sc;
+        const float sy = sc;
         const float ax = (do_fit && edges) ? float(side) : (float(side) * k);
         const float ay = (f[7] >= 0.0f) ? 1.0f : -1.0f;
         return {sx, ax - float(side) * sx, sy, ay * (1.0f - sy)};
@@ -121,10 +123,12 @@ UiTransform uniform(RecordState& s, uint32_t, uint64_t addr, uint64_t size) {
 }
 
 bool rect(RecordState& s, bool viewport, float* r) {
+    const float sc = hud_scale.load(std::memory_order_relaxed);
+    const bool do_scale = std::fabs(sc - 1.0f) > 1e-3f;
+    if (!hooks.fit && !do_scale) return false;
     const auto g = game_viewport_info();
     const bool wide = g.base_h && g.base_w > 1.85f * g.base_h;
     const bool do_fit = hooks.fit && wide;
-    const bool do_scale = std::fabs(hud_scale - 1.0f) > 1e-3f;
     if ((!do_fit && !do_scale) || !g.base_h) return false;
     const float canvas = g.base_h * (16.f/9.f);
 
@@ -140,27 +144,32 @@ bool rect(RecordState& s, bool viewport, float* r) {
     }
     if (do_scale && is_map) {
         const float anchor_x = (do_fit && edges) ? float(g.base_w) : (do_fit ? (uw::offset(float(g.base_w), float(g.base_h), 0) + canvas) : float(g.base_w));
-        r[0] = anchor_x - (anchor_x - r[0]) * hud_scale;
-        r[1] = r[1] * hud_scale;
-        r[2] *= hud_scale;
-        r[3] *= hud_scale;
+        r[0] = anchor_x - (anchor_x - r[0]) * sc;
+        r[1] = r[1] * sc;
+        r[2] *= sc;
+        r[3] *= sc;
         changed = true;
     }
     return changed;
 }
 void present() { frame.fetch_add(1, std::memory_order_relaxed); }
 }
+void set_ui_scale_live(float scale) {
+    const float clamped = std::clamp(std::isfinite(scale) ? scale : 1.0f, 0.50f, 1.25f);
+    hud_scale.store(clamped, std::memory_order_relaxed);
+    NXLOG_I("uw", "ui_scale -> %.2f (live)", clamped);
+}
 void arm_ultrawide_ui(uint64_t base, int width, int height) {
     trace = enabled("XC2_UW_TRACE");
     const bool fit = nxrt::config_get_bool("xc2", "uw_ui_fit", false);
     const float raw_scale = static_cast<float>(nxrt::config_get_double("xc2", "ui_scale", 1.0));
-    hud_scale = std::clamp(std::isfinite(raw_scale) ? raw_scale : 1.0f, 0.50f, 1.25f);
-    const bool do_scale = std::fabs(hud_scale - 1.0f) > 1e-3f;
-    if (!trace && !fit && !do_scale) return;
+    const float init_scale = std::clamp(std::isfinite(raw_scale) ? raw_scale : 1.0f, 0.50f, 1.25f);
+    hud_scale.store(init_scale, std::memory_order_relaxed);
     edges = nxrt::config_get_bool("xc2", "uw_ui_edges", false);
     main_base = base;
     hooks = {fit, target, uniform, rect, present};
     record_hooks = &hooks;
-    NXLOG_I("uw", "base %dx%d fit=%d edges=%d ui_scale=%.2f trace=%d", width, height, fit, edges, hud_scale, trace);
+    if (trace || fit || std::fabs(init_scale - 1.0f) > 1e-3f)
+        NXLOG_I("uw", "base %dx%d fit=%d edges=%d ui_scale=%.2f trace=%d", width, height, fit, edges, init_scale, trace);
 }
 }
