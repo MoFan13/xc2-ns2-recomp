@@ -73,6 +73,7 @@ add_library(xc2_rt SHARED
     "${XC2_ROOT}/xc2/src/camera/xc2_freecam.cpp"
     "${XC2_ROOT}/xc2/src/diag/xc2_probes.cpp"
     "${XC2_ROOT}/xc2/src/display/xc2_native_res.cpp"
+    "${XC2_ROOT}/xc2/src/display/xc2_ultrawide_ui.cpp"
     "${XC2_ROOT}/xc2/src/env/xc2_world_env_debug.cpp"
     "${XC2_ROOT}/xc2/src/fps/xc2_frame_rate.cpp"
     "${XC2_ROOT}/xc2/src/gfx/xc2_manual_exposure.cpp"

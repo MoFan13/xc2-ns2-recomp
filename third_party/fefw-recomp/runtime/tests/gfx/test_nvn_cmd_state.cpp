@@ -244,6 +244,40 @@ NXTEST(buffer_bindings_recorded_with_their_ranges) {
     expect_buffers(rd, kBufXfb, 0, 1, ranges, 2);
 }
 
+NXTEST(ui_fit_is_per_list_and_preserves_ranges) {
+    setup();
+    Recorder a, b;
+    const RecordHooks hooks{
+        true,
+        [](RecordState& s, int, int) { s.display = true; },
+        [](RecordState&, uint32_t, uint64_t, uint64_t) { return UiTransform{.75f, .25f}; },
+        [](RecordState&, bool, float* r) { r[0] += 640; return true; },
+        []() {}
+    };
+    record_hooks = &hooks;
+    abi::proc<PFNNVNCOMMANDBUFFERSETRENDERTARGETSPROC>("nvnCommandBufferSetRenderTargets")(&a.cb, 0, nullptr, nullptr, nullptr, nullptr);
+    const NVNbufferRange ranges[] = {{0x1000, 128}, {0x2000, 80}};
+    auto bind = abi::proc<PFNNVNCOMMANDBUFFERBINDUNIFORMBUFFERSPROC>("nvnCommandBufferBindUniformBuffers");
+    bind(&a.cb, NVN_SHADER_STAGE_VERTEX, 0, 2, ranges);
+    bind(&b.cb, NVN_SHADER_STAGE_VERTEX, 0, 2, ranges);
+    const int rect[] = {1620,105,300,300};
+    abi::proc<PFNNVNCOMMANDBUFFERSETSCISSORSPROC>("nvnCommandBufferSetScissors")(&a.cb, 0, 1, rect);
+    record_hooks = nullptr;
+    auto first = a.end(), second = b.end();
+    if (!first || !second) { CHECK(false); return; }
+    RecordReader ra(*first), rb(*second);
+    CHECK(ra.next());
+    if (!expect_op(ra, Op::BindBuffers, 8 + sizeof(P_UiBind) + sizeof ranges)) return;
+    CHECK_EQ(ra.payload<P_UiBind>().ui.shift, .25f);
+    expect_bytes(ra.blob<P_UiBind>(), ranges, sizeof ranges);
+    if (!expect_op(ra, Op::SetScissors, 8 + sizeof(P_Rects) + sizeof rect)) return;
+    const int shifted[] = {2260,105,300,300};
+    expect_bytes(ra.blob<P_Rects>(), shifted, sizeof shifted);
+    CHECK_EQ(rect[0], 1620);
+    if (!expect_op(rb, Op::BindBuffers, 8 + sizeof(P_BindBuffers) + sizeof ranges)) return;
+    expect_bytes(rb.blob<P_BindBuffers>(), ranges, sizeof ranges);
+}
+
 NXTEST(textures_and_images_recorded) {
     setup();
     Recorder r;

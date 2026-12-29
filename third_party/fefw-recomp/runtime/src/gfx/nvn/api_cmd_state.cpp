@@ -27,6 +27,7 @@ namespace nxrt::nvn::be { extern std::atomic<bool> g_tex_prep_on; }
 
 namespace nxrt::nvn {
 using namespace be;
+const RecordHooks* record_hooks = nullptr;
 namespace {
 
 CommandBuffer* cb_of(NVNcommandBuffer* c) { return host_of<CommandBuffer>(c); }
@@ -72,7 +73,18 @@ void emit_buffers(NVNcommandBuffer* c, uint32_t kind, uint32_t stage, int first,
     if (count <= 0 || !ranges) return;
     const P_BindBuffers p{kind, stage, static_cast<uint32_t>(first), static_cast<uint32_t>(count)};
     const uint32_t bytes = static_cast<uint32_t>(count) * static_cast<uint32_t>(sizeof(NVNbufferRange));
-    with_rec(c, [&](CmdList& l) { l.emit(Op::BindBuffers, p, ranges, bytes); });
+    with_rec(c, [&](CmdList& l) {
+        if (record_hooks && kind == kBufUniform && stage == 0 && l.record_state.display) {
+            if (first == 0) {
+                const auto ui = record_hooks->uniform(l.record_state, 0, ranges[0].address, ranges[0].size);
+                if (ui != UiTransform{}) {
+                    l.emit(Op::BindBuffers, P_UiBind{p, ui}, ranges, bytes);
+                    return;
+                }
+            }
+        }
+        l.emit(Op::BindBuffers, p, ranges, bytes);
+    });
 }
 
 void emit_buffer(NVNcommandBuffer* c, uint32_t kind, uint32_t stage, int index, NVNbufferAddress addr, size_t size) {
@@ -206,30 +218,45 @@ void nvnCommandBufferSetSamplerPool(NVNcommandBuffer* c, const NVNsamplerPool* p
     with_rec(c, [&](CmdList& l) { l.hold(sp); l.emit(Op::SetSamplerPool, p); });
 }
 
+template<class T>
+static void record_rects(CmdList& l, Op op, P_Rects p, const T* src, uint32_t bytes) {
+    if (record_hooks && l.record_state.display && bytes == 16 && p.first == 0) {
+        float rect[4];
+        for (int j = 0; j < 4; ++j) rect[j] = static_cast<float>(src[j]);
+        if (record_hooks->rect(l.record_state, op == Op::SetViewports, rect)) {
+            T copy[4];
+            for (int j = 0; j < 4; ++j) copy[j] = static_cast<T>(rect[j]);
+            l.emit(op, p, copy, bytes);
+            return;
+        }
+    }
+    l.emit(op, p, src, bytes);
+}
+
 // ---- viewports, scissors, depth ranges ----------------------------------------------------------------------------------------
 void nvnCommandBufferSetViewport(NVNcommandBuffer* c, int x, int y, int w, int h) {
     const float r[4] = {static_cast<float>(x), static_cast<float>(y), static_cast<float>(w), static_cast<float>(h)};
     const P_Rects p{0, 1};
-    with_rec(c, [&](CmdList& l) { l.emit(Op::SetViewports, p, r, static_cast<uint32_t>(sizeof r)); });
+    with_rec(c, [&](CmdList& l) { record_rects(l, Op::SetViewports, p, r, static_cast<uint32_t>(sizeof r)); });
 }
 void nvnCommandBufferSetViewports(NVNcommandBuffer* c, int first, int count, const float* rects) {
     if (count <= 0 || !rects) return;
     const P_Rects p{static_cast<uint32_t>(first), static_cast<uint32_t>(count)};
     const uint32_t bytes = static_cast<uint32_t>(count) * 16u;
-    with_rec(c, [&](CmdList& l) { l.emit(Op::SetViewports, p, rects, bytes); });
+    with_rec(c, [&](CmdList& l) { record_rects(l, Op::SetViewports, p, rects, bytes); });
 }
 void nvnCommandBufferSetViewportSwizzles(NVNcommandBuffer*, int, int, const NVNviewportSwizzle*) {}   // not recorded
 
 void nvnCommandBufferSetScissor(NVNcommandBuffer* c, int x, int y, int w, int h) {
     const int32_t r[4] = {x, y, w, h};
     const P_Rects p{0, 1};
-    with_rec(c, [&](CmdList& l) { l.emit(Op::SetScissors, p, r, static_cast<uint32_t>(sizeof r)); });
+    with_rec(c, [&](CmdList& l) { record_rects(l, Op::SetScissors, p, r, static_cast<uint32_t>(sizeof r)); });
 }
 void nvnCommandBufferSetScissors(NVNcommandBuffer* c, int first, int count, const int* rects) {
     if (count <= 0 || !rects) return;
     const P_Rects p{static_cast<uint32_t>(first), static_cast<uint32_t>(count)};
     const uint32_t bytes = static_cast<uint32_t>(count) * 16u;
-    with_rec(c, [&](CmdList& l) { l.emit(Op::SetScissors, p, rects, bytes); });
+    with_rec(c, [&](CmdList& l) { record_rects(l, Op::SetScissors, p, rects, bytes); });
 }
 
 void nvnCommandBufferSetDepthRange(NVNcommandBuffer* c, float near_, float far_) {
@@ -328,6 +355,12 @@ void nvnCommandBufferSetRenderTargets(NVNcommandBuffer* c, int count, const NVNt
     with_rec(c, [&](CmdList& l) {
         for (uint32_t i = 0; i < p.count; ++i) l.hold(p.color[i].tex);
         l.hold(p.depth.tex);
+        if (record_hooks) {
+            auto* t = p.count == 1 ? p.color[0].tex : nullptr;
+            l.record_state = {};
+            l.record_state.display = t && t->is_display;
+            record_hooks->target(l.record_state, t ? t->b.width : 0, t ? t->b.height : 0);
+        }
         l.emit(Op::SetRenderTargets, p);
     });
 }

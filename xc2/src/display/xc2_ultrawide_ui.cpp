@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Based on the UI fit and layout grouping algorithms in jmars125/xc3-recomp
+// and jmars125/xcx-recomp (runtime/nvn_api_cmd.c), MIT, (c) 2026 Valiantsin Dzerakh.
+// XC2 records transform parameters and patches an upload copy, never the guest block.
+#define _CRT_SECURE_NO_WARNINGS
+#include "display/xc2_ultrawide_ui.h"
+#include "nxrt/nvn_record_hooks.h"
+#include "nxrt/nvn_backend.h"
+#include "nxrt/diag.h"
+#include "nxrt/config.h"
+#include "display/xc2_ultrawide_ui_math.h"
+#include "nxrt/memory.h"
+#include "nxrt/log.h"
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace xc2::display {
+namespace {
+using namespace nxrt::nvn;
+uint64_t main_base;
+std::atomic<unsigned> frame{0};
+bool trace, edges;
+RecordHooks hooks;
+
+bool enabled(const char* key) {
+    const char* value = std::getenv(key);
+    return value && std::strcmp(value, "1") == 0;
+}
+
+void target(RecordState& s, int w, int h) {
+    static std::atomic<unsigned> samples{0};
+    if (trace && s.display && samples.load() < 4 && samples++ < 4)
+        NXLOG_I("uw", "target %dx%d", w, h);
+}
+
+UiTransform uniform(RecordState& s, uint32_t, uint64_t addr, uint64_t size) {
+    if (!addr || (size != 96 && size != 128 && size != 384) || s.subview) return {};
+    const auto g = game_viewport_info();
+    if (!g.base_h || g.base_w <= 1.85f * g.base_h) return {};
+    auto* c = nxrt::diag_thread_ctx();
+    if (!c || c->x[30] != main_base + 0x8e7ae0) return {};
+    const unsigned n = frame.load(std::memory_order_relaxed);
+    const bool sample = trace && n % 60 == 0 && n <= 54000;
+    uint64_t fp = c->x[29];
+    if (!fp || fp % 8 || !nxrt::mem::is_mapped(fp, 16)) return {};
+    auto* stack = reinterpret_cast<const uint64_t*>(fp);
+    if (stack[1] != main_base + 0x9253e4 || !nxrt::mem::is_mapped(addr, 32)) return {};
+    float f[8];
+    std::memcpy(f, reinterpret_cast<void*>(addr), sizeof f);
+    uint64_t node = 0;
+    unsigned caller = 0;
+    unsigned depth = 0;
+    // 3.0.1 draw traversal: 0x922ba0 saves its caller's x19 at fp+16.
+    // Follow the nested lists to the last 0x9214a0 frame below 0x90fab4.
+    if (sample || hooks.fit) {
+        char path[512];
+        path[0] = 0;
+        int pos = 0;
+        bool root = false;
+        for (int i = 0; i < 32 && pos < 460; ++i) {
+            if (!fp || fp % 8 || !nxrt::mem::is_mapped(fp, 32)) break;
+            auto* p = reinterpret_cast<const uint64_t*>(fp);
+            const unsigned lr = unsigned(p[1]-main_base);
+            if (i == 1) caller = lr;
+            if (sample) pos += std::snprintf(path+pos, sizeof path-pos, "%x/", lr);
+            if (lr == 0x9214a0) {
+                node = p[2];
+
+                ++depth;
+            }
+            if (sample && lr == 0x9214a0) pos += std::snprintf(path+pos, sizeof path-pos, "[%x]", unsigned(p[2]));
+            if (lr == 0x90fab4) { root = true; break; }
+            if (p[0] <= fp) break;
+            fp = p[0];
+        }
+        if (!root) node = 0;
+        if (sample) NXLOG_I("uw", "f%u u%llu %.4f %.4f %.4f %.4f %s", n, (unsigned long long)size, f[0], f[3], f[5], f[7], path);
+    }
+    for (float v : f) if (!std::isfinite(v)) return {};
+    if (!hooks.fit || f[2] != 0 || f[6] != 0) return {};
+    if (f[0] >= 1.99f && f[5] <= -1.99f &&
+        std::fabs(f[3]+1) < .01f && std::fabs(f[7]-1) < .01f) return {};
+    const float k = (16.f/9.f) * g.base_h / g.base_w;
+    float pivot = 0;
+    if (node && uw::marker_pivot(size, depth, caller, f, pivot)) {
+        // Equivalent to 1/k precompensation about the screen centre,
+        // without scaling the text itself or modifying guest memory.
+        if (sample) NXLOG_I("uw", "marker %u %x %.5f", n, caller, pivot);
+        return {k, (1.f-k) * pivot};
+    }
+    if (size == 384) return {};
+    int side = 0;
+    if (edges && node) {
+        static thread_local uw::Layout layouts[128];
+        const unsigned start = unsigned(node >> 11) % 128;
+        for (unsigned i = 0; i < 128; ++i) {
+            auto& layout = layouts[(start + i) % 128];
+            if (!layout.node || layout.node == node || n - layout.frame > 1) {
+                side = layout.observe(node, n, f);
+                break;
+            }
+        }
+    }
+    return {k, side * (1-k)};
+}
+
+bool rect(RecordState& s, bool viewport, float* r) {
+    const auto g = game_viewport_info();
+    if (!hooks.fit || !g.base_h || g.base_w <= 1.85f * g.base_h) return false;
+    const float canvas = g.base_h * (16.f/9.f);
+
+    const bool full = r[0] == 0 && r[1] == 0 && r[2] >= g.base_w-1.f && r[3] >= g.base_h-1.f;
+    if (viewport) s.subview = !full;
+    if (full) return false;
+    if (r[0] >= -1 && r[0]+r[2] <= canvas+1) {
+        const int side = edges && uw::minimap(r, float(g.base_h)) ? 1 : 0;
+        r[0] += uw::offset(float(g.base_w), float(g.base_h), side);
+        return true;
+    }
+    return false;
+}
+void present() { frame.fetch_add(1, std::memory_order_relaxed); }
+}
+void arm_ultrawide_ui(uint64_t base, int width, int height) {
+    trace = enabled("XC2_UW_TRACE");
+    const bool fit = nxrt::config_get_bool("xc2", "uw_ui_fit", false);
+    if (!trace && !fit) return;
+    edges = nxrt::config_get_bool("xc2", "uw_ui_edges", false);
+    main_base = base;
+    hooks = {fit, target, uniform, rect, present};
+    record_hooks = &hooks;
+    NXLOG_I("uw", "base %dx%d fit=%d edges=%d trace=%d", width, height, fit, edges, trace);
+}
+}

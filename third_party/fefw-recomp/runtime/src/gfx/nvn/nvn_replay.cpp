@@ -61,6 +61,7 @@ constexpr int kMaxDepth = 8;
 struct GState {
     const ShaderInfo* stage[6] = {};
     struct Bind { uint64_t addr = 0, size = 0; };
+    UiTransform vertex_ui{};
     Bind vtx[16], ubo[6][16], ssbo[6][16], xfb[4];
     uint64_t tex[6][64] = {};
     uint64_t img[6][16] = {};
@@ -1395,7 +1396,7 @@ bool want_ultrawide_center_ui() {
     if (gvi.base_w == 0 || gvi.base_h == 0) return false;
     const float asp = static_cast<float>(gvi.base_w) / static_cast<float>(gvi.base_h);
     if (asp <= 1.85f && asp >= 1.72f) return false;
-    return !is_ultrawide_fullscreen_fill();
+    return !(asp > 1.85f && record_hooks && record_hooks->fit) && !is_ultrawide_fullscreen_fill();
 }
 
 void set_viewports_and_scissors() {
@@ -1409,7 +1410,7 @@ void set_viewports_and_scissors() {
     const bool is_wide = (gvi.base_w > 0 && gvi.base_h > 0 && gvi_asp > 1.85f);
     const bool is_tall = (gvi.base_w > 0 && gvi.base_h > 0 && gvi_asp < 1.72f);
     const bool is_uw_window = ((is_wide || is_tall) && P.ncolor == 1 && hudless_is_window_texture(P.color[0].tex));
-    const bool center_ui = is_uw_window && !is_ultrawide_fullscreen_fill();
+    const bool center_ui = is_uw_window && !(is_wide && record_hooks && record_hooks->fit) && !is_ultrawide_fullscreen_fill();
     g_vp_centered = center_ui;
     const float uw_base_w = static_cast<float>(gvi.base_w);
     const float uw_base_h = static_cast<float>(gvi.base_h);
@@ -3275,15 +3276,24 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set, PushSet0* out_push
                         constexpr VkDeviceSize kBlockSlack = 64;
                         const VkDeviceSize want = std::min<VkDeviceSize>((bind.size ? bind.size : 65536) + kBlockSlack, 65536);
                         const ReplayUboBind rbind{bind.addr, bind.size};
+                        const bool fit = d.nvn_stage == kVertex && idx == 0 && S.vertex_ui.scale != 1.0f;
                         const bool bound_tsr = tsr && replay_tsr_try_bind_ubo(d, idx, rbind, br, want, align, ufs, &bi);
                         if (bound_tsr) {
                             // already bound from the cached jittered upload copy
-                        } else if (br.ok && (ufs != 1.0f || tsr)) {
+                        } else if (br.ok && (ufs != 1.0f || tsr || fit)) {
                             // the game's scale on some floats of this block (nxrt/gfx_tuning.h): bound from a patched copy in the upload ring
                             const VkDeviceSize n = std::min<VkDeviceSize>({want, br.avail, 65536});
                             UploadAlloc u = F->upload(n, std::max<VkDeviceSize>(align, 256));
                             if (u) {
                                 std::memcpy(u.ptr, host_ptr(bind.addr), n);
+                                if (fit && n >= 16) {
+                                    float row[4];
+                                    std::memcpy(row, u.ptr, sizeof row);
+                                    row[0] *= S.vertex_ui.scale;
+                                    row[1] *= S.vertex_ui.scale;
+                                    row[3] = row[3] * S.vertex_ui.scale + S.vertex_ui.shift;
+                                    std::memcpy(u.ptr, row, sizeof row);
+                                }
                                 if (tsr && n >= 272) replay_tsr_jitter_block(reinterpret_cast<uint32_t*>(u.ptr), static_cast<size_t>(n / 4));   // temporal upscaling
                                 const uint32_t mask = ufs != 1.0f ? nxrt::gfx::tuning().ufs_mask.load(std::memory_order_relaxed) : 0u;
                                 for (uint32_t i = 0; i < 32; ++i) {
@@ -7485,8 +7495,11 @@ bool bind_is_same(const RecordReader& r) {
         }
         case Op::BindBuffers: {
             const auto& p = r.payload<P_BindBuffers>();
+            const bool extended = r.size() == sizeof(RecHeader) + sizeof(P_UiBind) + p.count * sizeof(NVNbufferRange);
+            const UiTransform ui = extended ? r.payload<P_UiBind>().ui : UiTransform{};
             if (p.kind == kBufXfb) return false;
-            const NVNbufferRange* rg = reinterpret_cast<const NVNbufferRange*>(r.blob<P_BindBuffers>());
+            if (p.kind == kBufUniform && p.stage == kVertex && p.first == 0 && S.vertex_ui != ui) return false;
+            const NVNbufferRange* rg = reinterpret_cast<const NVNbufferRange*>(extended ? r.blob<P_UiBind>() : r.blob<P_BindBuffers>());
             for (uint32_t i = 0; i < p.count; ++i) {
                 const uint32_t k = p.first + i;
                 const GState::Bind* b = nullptr;
@@ -7643,7 +7656,9 @@ void run_list(const CmdList& list, int depth) {
             }
             case Op::BindBuffers: {
                 const auto& p = r.payload<P_BindBuffers>();
-                const NVNbufferRange* rg = reinterpret_cast<const NVNbufferRange*>(r.blob<P_BindBuffers>());
+                const bool extended = r.size() == sizeof(RecHeader) + sizeof(P_UiBind) + p.count * sizeof(NVNbufferRange);
+                const UiTransform ui = extended ? r.payload<P_UiBind>().ui : UiTransform{};
+                const NVNbufferRange* rg = reinterpret_cast<const NVNbufferRange*>(extended ? r.blob<P_UiBind>() : r.blob<P_BindBuffers>());
                 bool same = check_same && p.kind != kBufXfb;
                 if (check_same) ++g_rs.binds;
                 if (p.kind == kBufUniform) {
@@ -7655,7 +7670,9 @@ void run_list(const CmdList& list, int depth) {
                             const uint32_t k = p.first + i;
                             if (k < 16) {
                                 const uint64_t a = rg[i].address, sz = rg[i].size;
-                                if (dst[k].addr != a || dst[k].size != sz) {
+                                const bool ui_changed = p.stage == kVertex && !k && S.vertex_ui != ui;
+                                if (ui_changed) S.vertex_ui = ui;
+                                if (dst[k].addr != a || dst[k].size != sz || ui_changed) {
                                     same = false;
                                     dst[k] = {a, sz};
                                     bm = (bm & ~(1u << k)) | (a ? (1u << k) : 0u);

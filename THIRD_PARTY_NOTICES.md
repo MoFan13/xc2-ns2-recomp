@@ -8,6 +8,7 @@ their path; components fetched at build time by CMake (`FetchContent`, see
 
 | component | path | licence |
 |---|---|---|
+| Ultrawide UI algorithms adapted from [xcx-recomp](https://github.com/jmars125/xcx-recomp/blob/c06624887db8edcc54f0ce6bc9dd6fdb16422951/runtime/nvn_api_cmd.c) and [xc3-recomp](https://github.com/jmars125/xc3-recomp/blob/6d6fe1db20a48daf9c642cab4ef47e23b2eb1bf0/runtime/nvn_api_cmd.c) by Valiantsin Dzerakh (jmars125) | `xc2/src/display/xc2_ultrawide_ui.cpp` | [MIT](licenses/jmars125-xc3-xcx-MIT.txt) |
 | fefw-recomp runtime (fork of Goldoire/fefw-recomp) | `third_party/fefw-recomp` | **GPL-3.0** (see its `LICENSE` and `MODIFICATIONS.md`) |
 | AMD FidelityFX API headers | `third_party/fefw-recomp/runtime/third_party/amd_ffx_api` | MIT (see its `LICENSE.txt`) |
 | AMD FidelityFX API, frame generation | `third_party/fefw-recomp/runtime/third_party/amd_ffx_api_fg` | MIT (see its `LICENSE.txt`) |

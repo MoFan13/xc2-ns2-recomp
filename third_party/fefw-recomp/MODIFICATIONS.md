@@ -1,5 +1,7 @@
 # Modifications to fefw-recomp
 
+2026-12-29 — XC2 experimental ultrawide UI. Added optional recording hooks in nvn_record_hooks.h, api_cmd_state.cpp and api_device.cpp, per-list target state and optional vertex UBO0 transform metadata in nvn_cmd.h. nvn_replay.cpp applies the transform to an upload copy and bypasses legacy horizontal centering when enabled. Game-side algorithms adapted from Valiantsin Dzerakh (jmars125), xcx-recomp c0662488 and xc3-recomp 6d6fe1db (MIT, see licenses/jmars125-xc3-xcx-MIT.txt in the repository root). XC3 NS2 PR #16 was an integration reference.
+
 2026-12-29 — Fix #294 (walking FPS drop from repeated streamed texture uploads, e.g. with KOS-MOS following Rex): add render-thread content-hash `TexGpu` reuse + bounded LRU recycle cache (384 images / 96 MiB cap, copy-on-write on CPU dirty, cleared on `tex_shutdown`) for immutable block-compressed (`BC`/`ASTC`, `coh=0`) textures in `runtime/src/gfx/nvn/nvn_gpu_texture.cpp`, add `texprep::discard()` in `runtime/src/gfx/nvn/nvn_texprep.{h,cpp}` to drop redundant background prep jobs on adoption, and skip redundant `tex_preupload` uploads in `runtime/src/gfx/nvn/nvn_replay.cpp` when a texture has already adopted a live `VkImage`.
 
 2026-12-29 — Expanded VAMM write-watch regression coverage in `runtime/tests/test_write_watch.cpp` with `vamm_partial_unmap_remap_preserves_neighbors_and_tracks_forgot` and `vamm_concurrent_writer_and_capture_poll_no_missed_final_writes` (partial granule unmap/remap, cross-region isolation, `capture_stats`, and concurrent `capture_poll`).
