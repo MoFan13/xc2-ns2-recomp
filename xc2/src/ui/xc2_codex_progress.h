@@ -137,6 +137,22 @@ inline AffinityChart read_affinity_chart(const uint8_t *blade, uint16_t id) {
     return chart;
 }
 
+struct LiveCommonBlade {
+    uint16_t id = 0;           // GfDataBlade blade_id (1197..1422)
+    uint8_t wpn_type = 0;      // +0x821 BTL_WpnType
+    uint8_t element = 0;       // +0x822 attribute
+    uint16_t owner_driver = 0; // +0x004 owner driver_id
+    std::string model;         // +0x70c e.g. "bl/bl200101"
+    std::string motion;        // +0x734 e.g. "bl/bl200101"
+    std::string name;          // +0x858 live UTF-8 name
+
+    bool operator==(const LiveCommonBlade& o) const {
+        return id == o.id && wpn_type == o.wpn_type && element == o.element &&
+               owner_driver == o.owner_driver && model == o.model &&
+               motion == o.motion && name == o.name;
+    }
+};
+
 struct LiveProgressSnapshot {
     bool valid = false;
     bool in_game = false;
@@ -190,7 +206,8 @@ struct LiveProgressSnapshot {
     }
 
     std::vector<uint16_t> active_party_drivers;  // ordered active party drivers (Base 1..16, Torna 17..19)
-    std::vector<uint16_t> active_party_blades;   // ordered engaged blades (Base CHR_Bl, Torna 1127..1132)
+    std::vector<uint16_t> active_party_blades;   // ordered engaged blades (Base CHR_Bl + Common 1197..1422, Torna 1127..1132)
+    std::vector<LiveCommonBlade> live_common_blades;
     // Keep exact slot assignments separate from gallery aliases (e.g. the Aegis).
     std::array<std::array<uint16_t, 3>, 20> party_slots{};
     bool paired(uint32_t driver, uint32_t blade) const {
@@ -355,6 +372,7 @@ struct LiveProgressSnapshot {
                active_party_drivers == o.active_party_drivers &&
                party_slots == o.party_slots &&
                active_party_blades == o.active_party_blades &&
+               live_common_blades == o.live_common_blades &&
                native_book_kills == o.native_book_kills &&
                native_book_seen == o.native_book_seen &&
                landmark_flags == o.landmark_flags && talk_flags == o.talk_flags &&
@@ -474,6 +492,26 @@ inline bool parse_base_progress(const uint8_t* base, size_t base_sz, LiveProgres
         std::memcpy(&bid, base + off + 6u, 2);
         if (acq != 0u && bid != 0u) {
             out.owned_blades.insert(bid);
+            // Common Blade instances live in GfDataBlade slots 196..421 (bid 1197..1422).
+            if (!torna && bid >= 1197u && bid <= 1422u && off + kBladeSlotStride <= base_sz) {
+                auto read_cstr = [](const uint8_t* p, size_t max_len) -> std::string {
+                    size_t n = 0;
+                    while (n < max_len && p[n] != 0u) ++n;
+                    return std::string(reinterpret_cast<const char*>(p), n);
+                };
+                std::string m = read_cstr(base + off + 0x70cu, 32u);
+                if (m.size() >= 5u && m.rfind("bl/", 0) == 0) {
+                    LiveCommonBlade lcb{};
+                    lcb.id = bid;
+                    std::memcpy(&lcb.owner_driver, base + off + 4u, 2);
+                    lcb.wpn_type = base[off + 0x821u];
+                    lcb.element = base[off + 0x822u];
+                    lcb.model = std::move(m);
+                    lcb.motion = read_cstr(base + off + 0x734u, 32u);
+                    lcb.name = read_cstr(base + off + 0x858u, 64u);
+                    out.live_common_blades.push_back(std::move(lcb));
+                }
+            }
             // Torna uses the same base slots. Unacquired DLC members have
             // prefilled charts too, so keep the acquisition check above.
             if (torna_chart(bid) == torna && off + kBladeSlotStride <= base_sz) {
@@ -497,7 +535,7 @@ inline bool parse_base_progress(const uint8_t* base, size_t base_sz, LiveProgres
                 for (size_t b = 0; b < 3u; ++b) {
                     uint16_t bid = 0;
                     std::memcpy(&bid, base + boff + b * 2u, 2);
-                    if (bid < 1001u || bid > 1200u) continue;
+                    if (bid < 1001u || bid > 1422u) continue;
                     out.party_slots[did][b] = bid;
                     push_unique_u16(out.active_party_blades, static_cast<uint16_t>(weapon_transmog::canonical_blade_id(bid)));
                     if (did == 1u && bid == 1001u &&

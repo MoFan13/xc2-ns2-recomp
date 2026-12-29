@@ -432,11 +432,53 @@ bool CodexStore::poll_and_refresh(bool force_progress) {
 
     const uint64_t lrev = saves::codex_progress_rev();
     const uint64_t srev = codex_tracker::revision();
-    if (force_progress || lrev != live_prog_rev) {
+    const bool prog_updated = (force_progress || lrev != live_prog_rev);
+    if (prog_updated) {
         live_prog = saves::codex_progress_snapshot();
         live_prog_rev = lrev;  // a concurrent publication must stay visible to the next tick
         ++state_rev;
         changed = true;
+    }
+    if (loaded && (prog_updated || live_common_blades.size() != live_prog.live_common_blades.size())) {
+        live_common_blades.clear();
+        for (const auto &lcb : live_prog.live_common_blades) {
+            const world::BladeEntry *tmpl = nullptr;
+            for (const auto &cb : index.showcase.common_blades) {
+                if (!cb.outfits.empty() && cb.outfits[0].model == lcb.model && cb.wpn_type == lcb.wpn_type) {
+                    tmpl = &cb;
+                    break;
+                }
+            }
+            if (!tmpl) {
+                for (const auto &cb : index.showcase.common_blades) {
+                    if (cb.wpn_type == lcb.wpn_type) { tmpl = &cb; break; }
+                }
+            }
+            world::BladeEntry be{};
+            if (tmpl) be = *tmpl;
+            be.id = lcb.id;
+            be.group = world::BladeGroup::Common;
+            be.wpn_type = lcb.wpn_type;
+            be.element = lcb.element;
+            const std::string wt_cn = be.wpn_type_name.cn.empty() ? ("#" + std::to_string(lcb.wpn_type)) : be.wpn_type_name.cn;
+            const std::string wt_en = be.wpn_type_name.en.empty() ? ("#" + std::to_string(lcb.wpn_type)) : be.wpn_type_name.en;
+            const std::string base_nm = lcb.name.empty() ? ("#" + std::to_string(lcb.id)) : lcb.name;
+            be.name = {
+                base_nm + " [" + wt_cn + "] #" + std::to_string(lcb.id),
+                base_nm + " [" + wt_en + "] #" + std::to_string(lcb.id),
+            };
+            be.outfits.clear();
+            be.outfits.push_back({lcb.model, {}, {"当前造型", "Active"}, true, false});
+            if (!lcb.motion.empty()) {
+                be.base_motion = lcb.motion;
+                be.drawn_motion = lcb.motion;
+            }
+            if (be.head_bone.empty()) be.head_bone = "JU_head";
+            if (be.center_bone.empty()) be.center_bone = "JU_spB";
+            if (be.mount_r_out.empty()) be.mount_r_out = "EX_wp_R";
+            if (be.mount_l_out.empty()) be.mount_l_out = "EX_wp_L";
+            live_common_blades.push_back(std::move(be));
+        }
     }
     if (force_progress || srev != sidecar_rev) {
         sidecar_prog = codex_tracker::snapshot();

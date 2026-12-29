@@ -85,6 +85,7 @@ struct ModelRequest {
     bool dual_standalone_pair = false;
     bool lock_weapon_drawn_pose = false;
     bool hover_on_stage = false;
+    bool preserve_camera = false;   // Keep current orbit/pan/zoom when swapping outfit/weapon/stance on the same actor
 };
 
 struct ViewportStatus {

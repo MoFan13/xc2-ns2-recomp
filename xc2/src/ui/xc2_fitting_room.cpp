@@ -82,6 +82,10 @@ const world::DriverEntry *FittingSession::driver_entry(const CodexStore &store) 
 
 const world::BladeEntry *FittingSession::blade_entry(const CodexStore &store) const {
     if (!target.valid || target.is_driver()) return nullptr;
+    if (target.is_live_common()) {
+        if (target.entry_index >= store.live_common_blades.size()) return nullptr;
+        return &store.live_common_blades[target.entry_index];
+    }
     if (target.is_common()) {
         if (target.entry_index >= store.index.showcase.common_blades.size()) return nullptr;
         return &store.index.showcase.common_blades[target.entry_index];
@@ -194,10 +198,12 @@ int FittingSession::find_weapon(const CodexStore &store, fitting::wt::TransmogSl
 bool FittingSession::valid_team(const CodexStore &store, const codex::TeamLook &look) const {
     return fitting::validate(look, options(store), [&](uint32_t id, auto sl) {
         const auto &sc = store.index.showcase;
-        if (!sc.weapon_users.contains(id)) return false;
+        const bool is_live_common_id = (id >= 1197u && id <= 1422u);
+        if (!sc.weapon_users.contains(id) && !is_live_common_id) return false;
         auto def = sc.default_weapons.find(id);
         if (def != sc.default_weapons.end() && def->second == fitting::wt::pack_slot(sl)) return true;
         if (find_weapon(store, sl) < 0) return false;
+        if (is_live_common_id) return true;
         for (const auto &b : sc.blades) {
             if (fitting::wt::canonical_blade_id(b.id) == id) return store.blade_unlock(b).unlocked;
         }
@@ -1040,6 +1046,17 @@ struct StandaloneWardrobePanel {
             roster.push_back({FittingTargetKind::Blade, i, b.id, wbid, okey, unl, in_p,
                               in_p ? (100 + rank) : 999, owned, mods, false, false});
         };
+        auto push_live_common = [&](size_t i) {
+            const auto &cb = store.live_common_blades[i];
+            const int rank = store.live_prog.active_party_rank_blade(cb.id);
+            const bool in_p = rank >= 0;
+            const bool owned = true;
+            const bool mods = store.character_has_mods(wardrobe::Kind::Blade, cb.id);
+            const uint32_t wbid = fitting::wt::canonical_blade_id(cb.id);
+            const std::string okey = store.row_key(wardrobe::Kind::Blade, cb.id);
+            roster.push_back({FittingTargetKind::LiveCommonBlade, i, cb.id, wbid, okey, true, in_p,
+                              in_p ? (150 + rank) : 999, owned, mods, false, false});
+        };
         auto push_common = [&](size_t i) {
             const auto &cb = store.index.showcase.common_blades[i];
             const int rank = store.live_prog.active_party_rank_blade(cb.id);
@@ -1060,6 +1077,9 @@ struct StandaloneWardrobePanel {
                 const auto &b = store.index.showcase.blades[i];
                 if (b.group != world::BladeGroup::Common && store.live_prog.in_active_party_blade(b.id)) push_blade(i);
             }
+            for (size_t i = 0; i < store.live_common_blades.size(); ++i) {
+                if (store.live_prog.in_active_party_blade(store.live_common_blades[i].id)) push_live_common(i);
+            }
             for (size_t i = 0; i < store.index.showcase.common_blades.size(); ++i) {
                 if (store.live_prog.in_active_party_blade(store.index.showcase.common_blades[i].id)) push_common(i);
             }
@@ -1067,6 +1087,15 @@ struct StandaloneWardrobePanel {
             for (size_t i = 0; i < store.index.showcase.drivers.size(); ++i) push_driver(i);
             for (size_t i = 0; i < store.index.showcase.blades.size(); ++i) {
                 if (store.index.showcase.blades[i].group != world::BladeGroup::Common) push_blade(i);
+            }
+            for (size_t i = 0; i < store.live_common_blades.size(); ++i) {
+                const auto &cb = store.live_common_blades[i];
+                const uint32_t wbid = fitting::wt::canonical_blade_id(cb.id);
+                if (store.live_prog.in_active_party_blade(cb.id) ||
+                    session.team_draft.weapon_is_dirty(wbid) ||
+                    session.team_draft.weapon_is_applied(wbid)) {
+                    push_live_common(i);
+                }
             }
             for (size_t i = 0; i < store.index.showcase.common_blades.size(); ++i) {
                 const auto &cb = store.index.showcase.common_blades[i];
@@ -1084,6 +1113,7 @@ struct StandaloneWardrobePanel {
                 if (store.index.showcase.blades[i].group != world::BladeGroup::Common) push_blade(i);
             }
         } else if (filter_tab == 4) {
+            for (size_t i = 0; i < store.live_common_blades.size(); ++i) push_live_common(i);
             for (size_t i = 0; i < store.index.showcase.common_blades.size(); ++i) push_common(i);
         } else if (filter_tab == 5) {
             for (size_t i = 0; i < store.index.showcase.drivers.size(); ++i) {
@@ -1172,7 +1202,7 @@ struct StandaloneWardrobePanel {
             cfg.header_title = d->name.get(en);
             cfg.screenshot_tag = d->name.get(true);
         } else if (const auto *b = session.blade_entry(store)) {
-            cfg.header_top = std::string(it->kind == FittingTargetKind::CommonBlade
+            cfg.header_top = std::string((it->kind == FittingTargetKind::CommonBlade || it->kind == FittingTargetKind::LiveCommonBlade)
                                              ? tr("试衣间 · 普通异刃 · ", "Fitting Room · Common Blade · ")
                                              : (b->torna ? tr("试衣间 · 伊拉异刃 · ", "Fitting Room · Torna Blade · ")
                                                          : tr("试衣间 · 异刃 · ", "Fitting Room · Blade · "))) +
@@ -1181,6 +1211,24 @@ struct StandaloneWardrobePanel {
             cfg.screenshot_tag = b->name.get(true);
         }
         return cfg;
+    }
+
+    Rect model_view_rect(const WardrobeLayout &w, float s) const {
+        const auto &vp = ui::shared_studio_viewport();
+        if (vp.pure_view()) return w.view_rect;
+        if (picker_open() || presets_open()) {
+            const Rect dbox = vp.quick_fit_drawer_rect(w.view_rect, s);
+            const float left_w = dbox.x - w.view_rect.x - 8.f * s;
+            if (left_w >= 200.f * s) {
+                return {w.view_rect.x, w.view_rect.y, left_w, w.view_rect.h};
+            }
+        } else if (tools_open()) {
+            const float left_w = w.tools_pop.x - w.view_rect.x - 8.f * s;
+            if (left_w >= 200.f * s) {
+                return {w.view_rect.x, w.view_rect.y, left_w, w.view_rect.h};
+            }
+        }
+        return w.view_rect;
     }
 
     void focus_current_character(bool reset_team_draft) {
@@ -1193,6 +1241,8 @@ struct StandaloneWardrobePanel {
             studio::set_active(false);
             return;
         }
+        const bool same_char = session_initialized && session.target.valid &&
+                               session.target.kind == it->kind && session.target.entry_index == it->index;
         if (reset_team_draft || !session_initialized) {
             session.begin_for(store, it->as_target(), 0, studio::WeaponStance::Drawn);
             session_initialized = true;
@@ -1201,21 +1251,22 @@ struct StandaloneWardrobePanel {
         }
         picker_scroll = 0;
         refresh_roster_flags();
-        sync_model_only();
+        sync_model_only(/*preserve_camera=*/same_char);
     }
 
-    void sync_model_only() {
+    void sync_model_only(bool preserve_camera = true) {
         auto &store = shared_codex_store();
         const auto *it = current_item();
         if (!active || !store.loaded || !it || !it->unlocked) {
             studio::set_active(false);
             return;
         }
-        const auto req = session.build_request(store);
+        auto req = session.build_request(store);
         if (req.model_path.empty()) {
             studio::set_active(false);
             return;
         }
+        req.preserve_camera = preserve_camera;
         studio::set_active(true);
         studio::request_model(req);
     }
@@ -1860,9 +1911,11 @@ struct StandaloneWardrobePanel {
                         studio::queue_portrait_bake(req);
                     }
                 } else {
-                    const auto &b = (ri.kind == FittingTargetKind::CommonBlade)
-                        ? store.index.showcase.common_blades[ri.index]
-                        : store.index.showcase.blades[ri.index];
+                    const auto &b = (ri.kind == FittingTargetKind::LiveCommonBlade)
+                        ? store.live_common_blades[ri.index]
+                        : (ri.kind == FittingTargetKind::CommonBlade
+                            ? store.index.showcase.common_blades[ri.index]
+                            : store.index.showcase.blades[ri.index]);
                     if (b.outfits.empty()) continue;
                     const std::string key = studio::make_key(b.outfits[0].model);
                     studio::preload_portrait(key);
@@ -1912,7 +1965,7 @@ struct StandaloneWardrobePanel {
         const bool studio_visible = store.loaded && cur && cur->unlocked;
         const Rect active_vr = vp.pure_view()
             ? Rect{r.x + 2.f * s, r.y + 2.f * s, r.w - 4.f * s, r.h - 4.f * s}
-            : w.view_rect;
+            : model_view_rect(w, s);
 
         // Mutually exclusive Fitting Room popovers get priority inside view_rect when open
         if (studio_visible && !vp.pure_view()) {
@@ -2205,16 +2258,18 @@ struct StandaloneWardrobePanel {
                 ui::sdf::label(c, tx, row.y + 25.f * s, 11.f, ri.in_party ? kGold : (ri.owned_or_joined ? kCyan : kDim),
                                sub, tw);
             } else {
-                const auto &b = (ri.kind == FittingTargetKind::CommonBlade)
-                    ? store.index.showcase.common_blades[ri.index]
-                    : store.index.showcase.blades[ri.index];
+                const auto &b = (ri.kind == FittingTargetKind::LiveCommonBlade)
+                    ? store.live_common_blades[ri.index]
+                    : (ri.kind == FittingTargetKind::CommonBlade
+                        ? store.index.showcase.common_blades[ri.index]
+                        : store.index.showcase.blades[ri.index]);
                 const std::string pkey = b.outfits.empty() ? std::string{} : studio::make_key(b.outfits[0].model);
                 draw_portrait_badge(c, pcell, studio::portrait_texture(pkey), s, alpha,
                                     ri.in_party || b.group == world::BladeGroup::Story);
                 ui::sdf::label(c, tx, row.y + 5.f * s, 13.5f, is_sel ? kGold : kWhite, b.name.get(en), tw - bw);
                 const std::string sub = std::string(ri.in_party ? tr("出战 · ", "Party · ")
                                                                 : (ri.owned_or_joined ? tr("持有 · ", "Owned · ") : "")) +
-                                        (ri.kind == FittingTargetKind::CommonBlade
+                                        ((ri.kind == FittingTargetKind::CommonBlade || ri.kind == FittingTargetKind::LiveCommonBlade)
                                              ? (b.wpn_type_name.get(en) + tr(" · 普通异刃", " · Common"))
                                              : (element_name(b.element, en) + std::string(" · ") +
                                                 b.wpn_type_name.get(en))) +
@@ -2271,8 +2326,8 @@ struct StandaloneWardrobePanel {
             return;
         }
 
-        // Top 3D Shared Studio Viewport
-        vp.draw(c, w.view_rect, s, alpha, view_config());
+        // Top 3D Shared Studio Viewport (shifts left automatically when a right-side popover is open)
+        vp.draw(c, model_view_rect(w, s), s, alpha, view_config());
 
         // Mutually exclusive Fitting Room popovers inside view_rect
         if (picker_open()) {

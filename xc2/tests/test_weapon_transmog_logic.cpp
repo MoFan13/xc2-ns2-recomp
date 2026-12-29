@@ -30,15 +30,19 @@ void test_pack_unpack_roundtrip() {
 
 void test_resolve_override_bounds() {
     std::vector<TransmogSlot> slots(kBladeSlotCount, TransmogSlot{0, 0});
+    const uint32_t max_bid = kBladeIdMin + static_cast<uint32_t>(kBladeSlotCount) - 1u;
     slots[0] = TransmogSlot{11, 22};                      // Blade 1001
-    slots[kBladeSlotCount - 1] = TransmogSlot{33, 44};    // Blade 1256
+    slots[1422u - kBladeIdMin] = TransmogSlot{55, 66};    // Common Blade last GfDataBlade slot 421
+    slots[kBladeSlotCount - 1] = TransmogSlot{33, 44};    // Max blade slot
 
     assert(resolve_override_rsc(false, 1001, false, slots.data(), slots.size()) == 0);
     assert(resolve_override_rsc(true, 1001, false, slots.data(), slots.size()) == 11);
     assert(resolve_override_rsc(true, 1001, true, slots.data(), slots.size()) == 22);
     assert(resolve_override_rsc(true, 1000, false, slots.data(), slots.size()) == 0);
-    assert(resolve_override_rsc(true, 1256, true, slots.data(), slots.size()) == 44);
-    assert(resolve_override_rsc(true, 1257, false, slots.data(), slots.size()) == 0);
+    assert(resolve_override_rsc(true, 1422, false, slots.data(), slots.size()) == 55);
+    assert(resolve_override_rsc(true, 1422, true, slots.data(), slots.size()) == 66);
+    assert(resolve_override_rsc(true, max_bid, true, slots.data(), slots.size()) == 44);
+    assert(resolve_override_rsc(true, max_bid + 1u, false, slots.data(), slots.size()) == 0);
     assert(resolve_override_rsc(true, 1001, false, nullptr, 0) == 0);
 }
 

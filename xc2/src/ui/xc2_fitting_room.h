@@ -20,19 +20,22 @@ enum class FittingTargetKind : uint8_t {
     Driver = 0,
     Blade = 1,
     CommonBlade = 2,
+    LiveCommonBlade = 3,
 };
 
 struct FittingTarget {
     FittingTargetKind kind = FittingTargetKind::Blade;
-    size_t entry_index = 0;  // index into drivers, blades, or common_blades
+    size_t entry_index = 0;  // index into drivers, blades, common_blades, or live_common_blades
     bool valid = false;
 
     bool is_driver() const { return kind == FittingTargetKind::Driver; }
-    bool is_common() const { return kind == FittingTargetKind::CommonBlade; }
+    bool is_common() const { return kind == FittingTargetKind::CommonBlade || kind == FittingTargetKind::LiveCommonBlade; }
+    bool is_live_common() const { return kind == FittingTargetKind::LiveCommonBlade; }
 
     static FittingTarget driver(size_t idx) { return {FittingTargetKind::Driver, idx, true}; }
     static FittingTarget blade(size_t idx) { return {FittingTargetKind::Blade, idx, true}; }
     static FittingTarget common_blade(size_t idx) { return {FittingTargetKind::CommonBlade, idx, true}; }
+    static FittingTarget live_common_blade(size_t idx) { return {FittingTargetKind::LiveCommonBlade, idx, true}; }
 };
 
 // Single shared try-on & multi-character pending-team-plan logic used by BOTH

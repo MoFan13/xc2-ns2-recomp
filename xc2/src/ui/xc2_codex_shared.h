@@ -61,6 +61,7 @@ struct CodexStore {
 
     std::future<world::Index> job;
     world::Index index;
+    std::vector<world::BladeEntry> live_common_blades;
     std::vector<wardrobe::ModLook> mod_looks;
 
     codex::LiveProgressSnapshot live_prog{};

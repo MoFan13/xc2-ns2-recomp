@@ -941,9 +941,29 @@ static void test_p3_team_draft_and_active_party() {
     // Nia blades: Dromarch (1004)
     const uint16_t nia_bl[3] = {1004u, 0u, 0u};
     std::memcpy(base + kBaseOffDrivers + 1u * kDriverStride + kDriverOffBlades, nia_bl, 6);
+    // Morag (did=6, index 5) equips a live Common Blade instance in GfDataBlade slot 205 (bid=1206 > 1200)
+    const uint16_t morag_bl[3] = {1206u, 0u, 0u};
+    std::memcpy(base + kBaseOffDrivers + 5u * kDriverStride + kDriverOffBlades, morag_bl, 6);
+    {
+        uint8_t *cb = base + kBaseOffBladeTable + 205u * kBladeSlotStride;
+        const uint16_t acq = 1u, own = 6u, bid = 1206u;
+        std::memcpy(cb + 0u, &acq, 2);
+        std::memcpy(cb + 4u, &own, 2);
+        std::memcpy(cb + 6u, &bid, 2);
+        cb[0x821u] = 16u;  // Knuckle Claws
+        cb[0x822u] = 3u;
+        std::memcpy(cb + 0x70cu, "bl/bl200101", 12);
+        std::memcpy(cb + 0x734u, "bl/bl200101", 12);
+        std::memcpy(cb + 0x858u, "TestCommon", 11);
+    }
 
     LiveProgressSnapshot snap{};
     assert(parse_bf2_save_codex_progress(sav.data(), sav.size(), snap));
+    assert(snap.in_active_party_blade(1206u));
+    assert(snap.live_common_blades.size() == 1u);
+    assert(snap.live_common_blades[0].id == 1206u && snap.live_common_blades[0].wpn_type == 16u &&
+           snap.live_common_blades[0].model == "bl/bl200101" && snap.live_common_blades[0].name == "TestCommon");
+    static_assert(1206u - xc2::weapon_transmog::kBladeIdMin < xc2::weapon_transmog::kBladeSlotCount);
     assert(snap.source() == ProgressSource::TitleSave);
     LiveProgressSnapshot field;
     assert(parse_base_progress(base, sav.size() - kSaveFileHeaderBias, field, ProgressSource::Live));

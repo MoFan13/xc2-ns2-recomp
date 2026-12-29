@@ -12,7 +12,7 @@
 namespace xc2::weapon_transmog {
 
 inline constexpr uint32_t kBladeIdMin = 1001u;
-inline constexpr size_t kBladeSlotCount = 256u;
+inline constexpr size_t kBladeSlotCount = 512u; // Covers all 422 GfDataBlade slots (1001..1422, incl. Common Blades 1197..1422)
 inline constexpr uint32_t kPyraBladeId = 1001u;
 inline constexpr uint32_t kMythraBladeId = 1002u;
 inline constexpr uint32_t kPneumaBladeId = 1003u;

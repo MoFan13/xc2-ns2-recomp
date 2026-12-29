@@ -1566,10 +1566,12 @@ public:
     void request_model(const ModelRequest& req) {
         std::lock_guard<std::mutex> lk(mu_);
         if (req.key == current_req_key_) return;
+        const bool had_active_model = !active_gpu_key_.empty();
         if (auto prev = gpu_.gpu_cache_.find(active_gpu_key_); prev != gpu_.gpu_cache_.end()) {
             prev->second->anim_playing = false;
         }
         current_req_key_ = req.key;
+        current_req_preserve_camera_ = req.preserve_camera && had_active_model;
         failed_ = false;
 
         // Fast hit in GPU LRU cache?
@@ -1604,8 +1606,10 @@ public:
                 motion_.apply_facial_to_bundle_locked(b);
             }
             loading_ = false;
-            motion_.reset_follow_spring_locked();
-            motion_.apply_camera_for_active_mode_locked(b, /*snap=*/true);
+            if (!current_req_preserve_camera_) {
+                motion_.reset_follow_spring_locked();
+                motion_.apply_camera_for_active_mode_locked(b, /*snap=*/true);
+            }
             dirty_.store(true, std::memory_order_release);
             return;
         }
@@ -2364,8 +2368,10 @@ private:
                         ptr->live_world_delta = {};
                         motion_.scan_clip_strike_apex_locked(*ptr);
                     }
-                    motion_.reset_follow_spring_locked();
-                    motion_.apply_camera_for_active_mode_locked(*ptr, /*snap=*/true);
+                    if (!current_req_preserve_camera_) {
+                        motion_.reset_follow_spring_locked();
+                        motion_.apply_camera_for_active_mode_locked(*ptr, /*snap=*/true);
+                    }
                     dirty_.store(true, std::memory_order_release);
                     uint32_t wpn_sync_cnt = 0;
                     for (const auto& att : ptr->attaches) {
@@ -2545,6 +2551,7 @@ private:
     std::deque<ModelRequest> portrait_queue_;
     std::unique_ptr<DecodedBundle> ready_portrait_decode_;
     std::string current_req_key_;
+    bool current_req_preserve_camera_ = false;
     std::string active_gpu_key_;
     bool loading_ = false;
     bool failed_ = false;
