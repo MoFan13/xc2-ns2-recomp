@@ -13,6 +13,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Cache launcher Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            launcher/src-tauri/target
+          key: launcher-cargo-${{ runner.os }}-${{ hashFiles('launcher/src-tauri/Cargo.lock', 'launcher/src-tauri/Cargo.toml') }}
+          restore-keys: |
+            launcher-cargo-${{ runner.os }}-
       - name: Build the frontend and test Play, reports and mod order
         working-directory: launcher
         run: |
@@ -222,6 +233,19 @@ jobs:
           Set-Content -LiteralPath $env:NXRT_PLAY_CONTROLS -Encoding ascii -Value "[tweaks]`nlanguage = en-US"
           & "$env:GITHUB_WORKSPACE/build/ci/nxrt_tests.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Cache Ontos Cargo registry and build artifacts
+        if: steps.changes.outputs.run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/ontos/target
+          key: ontos-cargo-${{ runner.os }}-${{ hashFiles('crates/ontos/Cargo.lock', 'crates/ontos/Cargo.toml', 'crates/ontos/build_lib.ps1') }}
+          restore-keys: |
+            ontos-cargo-${{ runner.os }}-
 
       - name: Build Ontos static library for the release DLL
         if: steps.changes.outputs.run == 'true'

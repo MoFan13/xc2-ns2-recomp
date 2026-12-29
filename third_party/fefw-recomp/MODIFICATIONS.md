@@ -1,5 +1,7 @@
 # Modifications to fefw-recomp
 
+2026-12-29 — Added overlapping VAMM write-watch regression test (`vamm_overlapping_regions_gap_poll_does_not_steal_writes`) in `runtime/tests/test_write_watch.cpp` covering simultaneously live regions across an unarmed gap, both poll orders, and unmap/remap cycles.
+
 2026-12-26 — Added an optional visibility predicate for Gameplay toggles and their child controls in play_types.h and play_ui.cpp. Updated the generated configuration reference.
 
 2026-12-26 — Added a read-only mounted RomFS file probe and reader in `runtime/include/nxrt/services.h` and `runtime/src/services/fs.cpp` so the model viewer can preview virtual wardrobe slots.

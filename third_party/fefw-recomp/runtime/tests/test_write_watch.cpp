@@ -11,11 +11,18 @@
 #include <thread>
 #include <vector>
 
+#include "nxrt/abi.h"
+#include "nxrt/kernel.h"
 #include "nxrt/memory.h"
+#include "nxrt/svc.h"
 #include "nxrt/write_watch.h"
 #include "test_framework.h"
 
 NXTEST_GROUP(write_watch)
+
+namespace nxrt {
+void svc_memory_reset_for_tests();
+}
 
 namespace {
 
@@ -228,4 +235,79 @@ NXTEST(writers_race_for_the_same_armed_pages) {
     CHECK_EQ(failed.load(), 0);
     CHECK(ww::faults() > faults0);
     teardown(r);
+}
+
+NXTEST(vamm_overlapping_regions_gap_poll_does_not_steal_writes) {
+    // Regression for overlapping VAMM regions alive at the same time (e.g. a coarse pool spanning a
+    // gap that contains a second live region). Polling region A across its unarmed gap must never
+    // reset and swallow dirty writes belonging to region B, in either poll order or after remap.
+    constexpr uint64_t kGran = 65536;
+    constexpr uint64_t kSpan = 8 * kGran;  // 512 KiB = 128 pages
+    const uint64_t addr = mem::kAliasBase + 0x800000ull;
+
+    auto svc_map = [&](uint32_t num) -> uint64_t {
+        ::Ctx c{};
+        c.x[0] = addr;
+        c.x[1] = kSpan;
+        nxrt::svc_dispatch(&c, num);
+        return c.x[0];
+    };
+
+    mem::shutdown();
+    REQUIRE(mem::init());
+    nxrt::svc_init();
+    nxrt::kernel::handles_reset();
+    nxrt::svc_memory_reset_for_tests();
+
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        REQUIRE(svc_map(0x2Cu) == 0ull);  // MapPhysicalMemory
+        ww::set_capture_owns_vamm(true);
+
+        ww::Region* a = ww::region_create(addr, kSpan);
+        ww::Region* b = ww::region_create(addr + 3 * kGran, kGran);
+        REQUIRE(a != nullptr);
+        REQUIRE(b != nullptr);
+        REQUIRE(ww::arm(a, 0, 1));
+        REQUIRE(ww::arm(a, 127, 1));
+        REQUIRE(ww::arm(b, 0, 16));
+
+        for (int rev = 0; rev < 2; ++rev) {
+            int misses = 0;
+            for (int t = 0; t < 16; ++t) {
+                std::vector<uint64_t> xa, xb;
+                *reinterpret_cast<volatile uint32_t*>(addr + 3 * kGran + kPg) = static_cast<uint32_t>(t + 1);
+                if (rev) ww::capture_poll(b, xb);
+                ww::capture_poll(a, xa);
+                if (!rev) ww::capture_poll(b, xb);
+                if (!xa.empty() || xb.size() != 1 || xb[0] != 1) ++misses;
+            }
+            CHECK_EQ(misses, 0);
+        }
+
+        // Simultaneous writes to A's endpoints and B's interior page: both regions see only their own armed pages.
+        {
+            std::vector<uint64_t> xa, xb;
+            *reinterpret_cast<volatile uint32_t*>(addr) = 0xA0u;
+            *reinterpret_cast<volatile uint32_t*>(addr + 127 * kPg) = 0xA7u;
+            *reinterpret_cast<volatile uint32_t*>(addr + 3 * kGran + 2 * kPg) = 0xB2u;
+            ww::capture_poll(a, xa);
+            ww::capture_poll(b, xb);
+            std::sort(xa.begin(), xa.end());
+            CHECK_EQ(xa.size(), 2u);
+            if (xa.size() == 2u) {
+                CHECK_EQ(xa[0], 0ull);
+                CHECK_EQ(xa[1], 127ull);
+            }
+            CHECK_EQ(xb.size(), 1u);
+            if (xb.size() == 1u) CHECK_EQ(xb[0], 2ull);
+        }
+
+        ww::region_destroy(b);
+        ww::region_destroy(a);
+        ww::set_capture_owns_vamm(false);
+        REQUIRE(svc_map(0x2Du) == 0ull);  // UnmapPhysicalMemory
+    }
+
+    nxrt::svc_memory_reset_for_tests();
+    mem::shutdown();
 }
