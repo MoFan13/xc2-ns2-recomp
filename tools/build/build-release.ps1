@@ -73,16 +73,38 @@ if (-not $stamp) { $stamp = 'unknown' }
 $stamp = $stamp.Trim()
 Write-Host ("stamp: {0}" -f $stamp)
 
-# ---- 0b. FFmpeg: the film's decoders, found once and used twice ----------------------------------------------
-# The DLL links against the import library at build time, and at run time it *imports* avcodec-63.dll and avutil-61.dll:
-# a release tree without those DLLs beside the exe dies in the loader (0xC0000135) before the first log line, which reads
-# as "the build produced nothing" - measured 2026-12-01, one wasted run. Same list make-package.ps1 ships.
+# ---- 0b. FFmpeg: pinned LGPL-2.1-or-later SDK, verified once and used twice ----------------------------------
+# The DLL links against the import libraries at build time, and at run time it *imports* avcodec-63.dll and
+# avutil-61.dll (avcodec-63.dll in turn depends on swresample-7.dll): a release tree without those three DLLs beside
+# the exe dies in the loader (0xC0000135) before the first log line (§552). Pinned in tools\build\ffmpeg-lock.json so
+# formal builds never silently fall back to an unverified or GPL "latest" drop.
+$ffLock = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'ffmpeg-lock.json') | ConvertFrom-Json
 $ffmpeg = ''
-$wsFFmpeg = Join-Path (Split-Path -Parent $repo) 'lan\ffmpeg\ffmpeg-master-latest-win64-gpl-shared'
+$wsFFmpeg = Join-Path (Split-Path -Parent $repo) ('lan\ffmpeg\' + $ffLock.sdk_dir_name.Replace('/', '\'))
 foreach ($ff in @($env:NXRT_FFMPEG_DIR, $wsFFmpeg)) {
-    if ($ff -and (Test-Path (Join-Path $ff 'bin\avcodec-63.dll'))) { $ffmpeg = $ff; break }
+    if ($ff -and (Test-Path -LiteralPath (Join-Path $ff 'bin\avcodec-63.dll'))) { $ffmpeg = $ff; break }
 }
-$ffmpegDlls = @('avcodec-63.dll', 'avformat-63.dll', 'avutil-61.dll', 'swresample-7.dll', 'swscale-10.dll')
+if (-not $ffmpeg) {
+    throw ("Pinned FFmpeg SDK ($($ffLock.build)) not found: set NXRT_FFMPEG_DIR or unpack $($ffLock.sdk_zip) to $wsFFmpeg")
+}
+function Assert-FFmpegHash([string]$rel, [string]$wantHash) {
+    $full = Join-Path $ffmpeg ($rel.Replace('/', '\'))
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+        throw "Pinned FFmpeg SDK ($($ffLock.build)) is missing $rel at $full"
+    }
+    $got = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLower()
+    if ($got -ne $wantHash.ToLower()) {
+        throw "FFmpeg SDK hash mismatch for $rel ($full): got $got, expected $wantHash (refusing mismatched/GPL SDK)"
+    }
+}
+$ffmpegDlls = @()
+foreach ($prop in $ffLock.runtime_dlls.PSObject.Properties) {
+    $ffmpegDlls += $prop.Name
+    Assert-FFmpegHash ('bin/' + $prop.Name) $prop.Value
+}
+foreach ($prop in $ffLock.import_libs.PSObject.Properties) { Assert-FFmpegHash $prop.Name $prop.Value }
+foreach ($prop in $ffLock.key_headers.PSObject.Properties) { Assert-FFmpegHash $prop.Name $prop.Value }
+Write-Host ("ffmpeg: {0} ({1}, 3 DLLs + import libs + headers verified)" -f $ffmpeg, $ffLock.build)
 
 # ---- 1. xc2_rt.dll --------------------------------------------------------------------------------------
 $dll = Join-Path $DllBuildDir 'xc2_rt.dll'
@@ -107,12 +129,8 @@ if (-not $SkipDll) {
             break
         }
     }
-    # FFmpeg (GPL-3.0-or-later shared build): the film's hardware decoders (libavcodec + D3D11VA). Without it the runtime
-    # says "built without FFmpeg" and every 4K opening runs on the CPU - measured 2026-11-21 on the packaged DLL, which had
-    # [media] hwdec on and no FFmpeg at all, so the option did nothing. Found in 0b, which also puts the shared libraries
-    # beside the exe so the tree can actually start.
-    if ($ffmpeg) { $cfg += '-DNXRT_FFMPEG_DIR=' + $ffmpeg.Replace('\', '/') }
-    else { Write-Warning 'FFmpeg not found: this build has no hardware film decoder' }
+    # FFmpeg (LGPL-2.1-or-later pinned shared build): the film's hardware decoders + Opus. Verified in 0b above.
+    $cfg += '-DNXRT_FFMPEG_DIR=' + $ffmpeg.Replace('\', '/')
     & cmake @cfg 2>&1 | ForEach-Object { if ($_ -match 'error|Error') { Write-Host "  $_" } }
     if ($LASTEXITCODE -ne 0) { throw 'the release project could not be configured' }
     & cmake --build $DllBuildDir --target xc2_rt 2>&1 | ForEach-Object { if ($_ -match 'error|Linking|undefined') { Write-Host "  $_" } }
@@ -332,24 +350,25 @@ if (Test-Path -LiteralPath $dllMap) {
 } else {
     Write-Warning ("no {0}: a dump will show xc2_rt.dll+offset for every runtime frame" -f $dllMap)
 }
-# The shared FFmpeg libraries: xc2_rt.dll imports avcodec-63/avutil-61 at load time, so a tree without them is not
-# runnable at all (0xC0000135 before the first log line, §552). Hard links where the volume allows it - the same bytes with
-# no second copy - and a copy otherwise. This is the same five files make-package.ps1 puts in runtime/.
-$ffLinked = 0
-if ($ffmpeg) {
-    foreach ($n in $ffmpegDlls) {
-        $src = Join-Path $ffmpeg ('bin\' + $n)
-        if (-not (Test-Path -LiteralPath $src)) { continue }
-        $dst = Join-Path $OutDir $n
-        if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }
-        try { New-Item -ItemType HardLink -Path $dst -Target $src -ErrorAction Stop | Out-Null }
-        catch { Copy-Item -LiteralPath $src -Destination $dst -Force }
-        $ffLinked++
-    }
-    Write-Host ("ffmpeg: {0} shared libraries beside the exe (hard links where the volume allows it)" -f $ffLinked)
-} else {
-    Write-Warning 'FFmpeg not found: this tree will not start (xc2_rt.dll imports avcodec-63.dll at load time)'
+# The shared FFmpeg libraries: xc2_rt.dll imports avcodec-63/avutil-61 at load time (and avcodec depends on
+# swresample-7), so a tree without them is not runnable at all (0xC0000135 before the first log line, §552).
+# Hard links where the volume allows it - the same bytes with no second copy - and a copy otherwise.
+# Remove any obsolete five-DLL leftovers (avformat-63.dll / swscale-10.dll) so old GPL DLLs never linger beside the exe.
+foreach ($old in $ffLock.obsolete_dlls) {
+    $stale = Join-Path $OutDir $old
+    if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale -Force }
 }
+$ffLinked = 0
+foreach ($n in $ffmpegDlls) {
+    $src = Join-Path $ffmpeg ('bin\' + $n)
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "missing pinned FFmpeg DLL: $src" }
+    $dst = Join-Path $OutDir $n
+    if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }
+    try { New-Item -ItemType HardLink -Path $dst -Target $src -ErrorAction Stop | Out-Null }
+    catch { Copy-Item -LiteralPath $src -Destination $dst -Force }
+    $ffLinked++
+}
+Write-Host ("ffmpeg: {0} pinned LGPL shared libraries beside the exe (hard links where the volume allows it)" -f $ffLinked)
 Write-Host ("exe: {0:N1} MB + xc2_rt.dll + xc2_rt.map + xc2_boot.names + {3} ffmpeg dlls, linked in {1:N0} s -> {2}" -f ((Get-Item $exe).Length / 1MB), $t.Elapsed.TotalSeconds, $OutDir, $ffLinked)
 
 # build.json: the release exe is linked on the player's PC, so the manifest travels with it.

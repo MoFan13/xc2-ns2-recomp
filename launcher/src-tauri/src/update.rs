@@ -1347,4 +1347,44 @@ mod tests {
         assert_eq!(iso8601_utc(951_782_400), "2000-02-29T00:00:00Z", "a leap day");
         assert_eq!(iso8601_utc(1_767_225_600), "2026-01-01T00:00:00Z");
     }
+
+    #[test]
+    fn sync_runtime_dlls_upgrades_five_ffmpeg_dlls_to_three_and_preserves_user_dlls() {
+        let base = tmp("ff-5to3");
+        let old_app = base.join("old_app");
+        let new_app = base.join("new_app");
+        let game = base.join("game");
+
+        put(game.join("xc2_boot.exe"), "boot");
+        put(game.join("player_extra.dll"), "keep-me");
+        for name in [
+            "xc2_rt.dll",
+            "avcodec-63.dll",
+            "avformat-63.dll",
+            "avutil-61.dll",
+            "swresample-7.dll",
+            "swscale-10.dll",
+        ] {
+            put(old_app.join("runtime").join(name), &format!("old-{name}"));
+            put(game.join(name), &format!("old-{name}"));
+        }
+        put(old_app.join("runtime/xc2_rt.map"), "old-map");
+        put(game.join("xc2_rt.map"), "old-map");
+
+        for name in ["xc2_rt.dll", "avcodec-63.dll", "avutil-61.dll", "swresample-7.dll"] {
+            put(new_app.join("runtime").join(name), &format!("new-lgpl-{name}"));
+        }
+        put(new_app.join("runtime/xc2_rt.map"), "new-map");
+
+        sync_runtime_dlls(&new_app, &game, &old_app).expect("5->3 DLL upgrade must succeed");
+
+        for name in ["xc2_rt.dll", "avcodec-63.dll", "avutil-61.dll", "swresample-7.dll"] {
+            assert_eq!(get(game.join(name)), format!("new-lgpl-{name}"));
+        }
+        assert_eq!(get(game.join("xc2_rt.map")), "new-map");
+        assert!(!game.join("avformat-63.dll").exists(), "obsolete avformat-63.dll must be removed");
+        assert!(!game.join("swscale-10.dll").exists(), "obsolete swscale-10.dll must be removed");
+        assert_eq!(get(game.join("player_extra.dll")), "keep-me", "player-added DLL must stay untouched");
+        assert!(!game.join(".update-old-dlls").exists());
+    }
 }

@@ -122,15 +122,37 @@ jobs:
             echo "These files must never be committed:"; echo "$bad"; exit 1
           fi
           echo "ok: no game data"
-      - name: Notices are present
+      - name: Notices and P0 third-party licenses are present
         run: |
           set -eu
           for f in LICENSE THIRD_PARTY_NOTICES.md docs/INVARIANTS.md \
-                   third_party/fefw-recomp/MODIFICATIONS.md; do
-            test -f "$f" || { echo "missing $f"; exit 1; }
+                   third_party/fefw-recomp/MODIFICATIONS.md \
+                   LICENSE.nxnative.MIT \
+                   third_party/miniz/LICENSE \
+                   third_party/fefw-recomp/tools/shaders/licenses/LICENSE.Ryubing.MIT \
+                   third_party/fefw-recomp/runtime/third_party/dav1d/COPYING \
+                   licenses/OFL-1.1.txt \
+                   licenses/COPYING.libvorbis \
+                   licenses/COPYING.libogg \
+                   licenses/COPYING.libvpx \
+                   licenses/LICENSE.imgui.txt \
+                   licenses/LICENSE.xc3_lib.MIT \
+                   licenses/LICENSE.sdl3.txt \
+                   licenses/LICENSE.vma.txt \
+                   licenses/LICENSE.volk.txt \
+                   licenses/LICENSE.zstd.txt \
+                   licenses/LICENSE.glam.MIT \
+                   tools/build/ffmpeg-lock.json; do
+            test -s "$f" || { echo "missing or empty $f"; exit 1; }
           done
           grep -q nxnative THIRD_PARTY_NOTICES.md
-          echo "ok: notices"
+          grep -q 'LGPL-2.1-or-later' THIRD_PARTY_NOTICES.md
+          grep -q 'XC2-FFmpeg-01-source.zip' THIRD_PARTY_NOTICES.md
+          if grep -q 'ffmpeg-master-latest-win64-gpl-shared' THIRD_PARTY_NOTICES.md; then
+            echo "stale BtbN latest reference in THIRD_PARTY_NOTICES.md"; exit 1
+          fi
+          python -c "import json; d=json.load(open('tools/build/ffmpeg-lock.json')); assert len(d['runtime_dlls'])==3 and d['license']=='LGPL-2.1-or-later'"
+          echo "ok: notices and P0 licenses"
       - name: The settings reference matches its table
         run: |
           set -eu

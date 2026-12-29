@@ -145,33 +145,61 @@ New-Item -ItemType Directory -Force (Join-Path $Out 'fonts') | Out-Null
 Copy-Item $overlayFont (Join-Path $Out 'fonts') -Force
 Say ("fonts         {0:N1} MB  (Source Han Sans SC, OFL-1.1: HUD and overlay text)" -f ((Get-Item $overlayFont).Length / 1MB))
 
-# FFmpeg (GPL-3.0-or-later shared build): the film's hardware decoders (libavcodec + D3D11VA). The runtime loads them from
-# its own directory, so they go in runtime and the setup copies every runtime*.dll next to xc2_boot.exe. A package without
-# them still runs - every 4K opening falls back to the CPU decoders (8-17 fps against 30).
+# FFmpeg (LGPL-2.1-or-later pinned shared build): the film's hardware decoders + Opus. The runtime statically imports
+# avcodec-63.dll and avutil-61.dll (and avcodec depends on swresample-7.dll), so they go in runtime/ and setup copies
+# every runtime/*.dll next to xc2_boot.exe. Every file's SHA-256 is verified against tools\build\ffmpeg-lock.json so an
+# old GPL "latest" drop or mismatched DLL can never enter a release package. -AllowNoFFmpeg is only for a runtime
+# deliberately compiled without FFmpeg.
+$ffLock = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'ffmpeg-lock.json') | ConvertFrom-Json
 $ffmpeg = ''
-$wsFFmpeg = Join-Path (Split-Path -Parent $root) 'lan\ffmpeg\ffmpeg-master-latest-win64-gpl-shared'
+$wsFFmpeg = Join-Path (Split-Path -Parent $root) ('lan\ffmpeg\' + $ffLock.sdk_dir_name.Replace('/', '\'))
 foreach ($cand in @($env:NXRT_FFMPEG_DIR, $wsFFmpeg)) {
-    if ($cand -and (Test-Path (Join-Path $cand 'bin\avcodec-63.dll'))) { $ffmpeg = $cand; break }
+    if ($cand -and (Test-Path -LiteralPath (Join-Path $cand 'bin\avcodec-63.dll'))) { $ffmpeg = $cand; break }
 }
 if ($ffmpeg) {
-    $ffDlls = @('avcodec-63.dll', 'avformat-63.dll', 'avutil-61.dll', 'swresample-7.dll', 'swscale-10.dll')
     $ffBytes = 0
-    foreach ($n in $ffDlls) {
+    foreach ($prop in $ffLock.runtime_dlls.PSObject.Properties) {
+        $n = $prop.Name
+        $wantHash = $prop.Value.ToLower()
         $srcDll = Join-Path $ffmpeg ('bin\' + $n)
-        if (Test-Path $srcDll) { Copy-Item $srcDll (Join-Path $Out 'runtime') -Force; $ffBytes += (Get-Item $srcDll).Length }
+        Need $srcDll ("pinned FFmpeg DLL ($n)")
+        $gotHash = (Get-FileHash -LiteralPath $srcDll -Algorithm SHA256).Hash.ToLower()
+        if ($gotHash -ne $wantHash) {
+            throw "FFmpeg DLL hash mismatch for $n ($srcDll): got $gotHash, expected $wantHash (refusing unverified/GPL DLL)"
+        }
+        Copy-Item -LiteralPath $srcDll -Destination (Join-Path $Out 'runtime') -Force
+        $ffBytes += (Get-Item -LiteralPath $srcDll).Length
     }
     $lic = Join-Path $Out 'licenses'
-    New-Item -ItemType Directory -Force $lic | Out-Null
-    if (Test-Path (Join-Path $ffmpeg 'LICENSE.txt')) { Copy-Item (Join-Path $ffmpeg 'LICENSE.txt') (Join-Path $lic 'FFMPEG-LICENSE.txt') -Force }
-    Say ("ffmpeg        {0:N1} MB  (GPL-3.0 shared build, the film's hardware decoders)" -f ($ffBytes / 1MB))
+    $ffLicDir = Join-Path $lic 'ffmpeg'
+    New-Item -ItemType Directory -Force $ffLicDir | Out-Null
+    foreach ($prop in $ffLock.licenses.PSObject.Properties) {
+        $rel = $prop.Name
+        $wantHash = $prop.Value.ToLower()
+        $srcLic = Join-Path $ffmpeg ($rel.Replace('/', '\'))
+        Need $srcLic ("pinned FFmpeg license/notice ($rel)")
+        $gotHash = (Get-FileHash -LiteralPath $srcLic -Algorithm SHA256).Hash.ToLower()
+        if ($gotHash -ne $wantHash) {
+            throw "FFmpeg license hash mismatch for $rel ($srcLic): got $gotHash, expected $wantHash"
+        }
+        if ($rel -eq 'LICENSE.txt') {
+            Copy-Item -LiteralPath $srcLic -Destination (Join-Path $lic 'FFMPEG-LICENSE.txt') -Force
+        } elseif ($rel -eq 'NOTICE.txt') {
+            Copy-Item -LiteralPath $srcLic -Destination (Join-Path $lic 'FFMPEG-NOTICE.txt') -Force
+        } else {
+            $leaf = Split-Path -Leaf $rel
+            Copy-Item -LiteralPath $srcLic -Destination (Join-Path $ffLicDir $leaf) -Force
+        }
+    }
+    Say ("ffmpeg        {0:N1} MB  ({1}, LGPL-2.1-or-later, 3 DLLs + licenses verified)" -f ($ffBytes / 1MB), $ffLock.build)
 } else {
     # The first 0.1.4 package went out like this and nobody noticed until a player's log said "built without FFmpeg"
     # (handover 64, §237): a warning is not enough for the one thing that decides whether 4K openings play.
     if (-not $AllowNoFFmpeg) {
-        throw ('FFmpeg not found: point NXRT_FFMPEG_DIR at a GPL shared build (bin\avcodec-63.dll), or pass ' +
-               '-AllowNoFFmpeg to ship a package that decodes 4K openings on the CPU')
+        throw ("Pinned FFmpeg SDK ($($ffLock.build)) not found: point NXRT_FFMPEG_DIR at the pinned LGPL SDK " +
+               "(bin\avcodec-63.dll), or pass -AllowNoFFmpeg only for a runtime compiled without FFmpeg")
     }
-    Write-Warning 'FFmpeg not found: the package ships no hardware film decoder, so 4K openings run on the CPU'
+    Write-Warning 'FFmpeg not found: -AllowNoFFmpeg specified (valid only for a runtime compiled without FFmpeg)'
 }
 
 # --- 3. the tools: an embeddable Python with the lifter in it, the shader harness, Zig -----------------------------
@@ -357,9 +385,34 @@ if ($cxxfilt) {
 # --- 5. licences -------------------------------------------------------------------------------------------------
 $lic = Join-Path $Out 'licenses'
 New-Item -ItemType Directory -Force $lic | Out-Null
-foreach ($f in @('LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses\OFL-1.1.txt')) {
-    $src = Join-Path $root $f
-    if (Test-Path $src) { Copy-Item $src $lic -Force }
+$requiredLicenses = [ordered]@{
+    'LICENSE'                                                               = 'LICENSE'
+    'THIRD_PARTY_NOTICES.md'                                                = 'THIRD_PARTY_NOTICES.md'
+    'licenses\OFL-1.1.txt'                                                  = 'OFL-1.1.txt'
+    'LICENSE.nxnative.MIT'                                                  = 'LICENSE.nxnative.MIT'
+    'third_party\miniz\LICENSE'                                             = 'LICENSE.miniz.MIT'
+    'third_party\fefw-recomp\tools\shaders\licenses\LICENSE.Ryubing.MIT'    = 'LICENSE.Ryubing.MIT'
+    'third_party\fefw-recomp\runtime\third_party\dav1d\COPYING'             = 'COPYING.dav1d'
+    'licenses\COPYING.libvorbis'                                            = 'COPYING.libvorbis'
+    'licenses\COPYING.libogg'                                               = 'COPYING.libogg'
+    'licenses\COPYING.libvpx'                                               = 'COPYING.libvpx'
+    'licenses\LICENSE.imgui.txt'                                            = 'LICENSE.imgui.txt'
+    'licenses\LICENSE.xc3_lib.MIT'                                          = 'LICENSE.xc3_lib.MIT'
+    'licenses\LICENSE.sdl3.txt'                                             = 'LICENSE.sdl3.txt'
+    'licenses\LICENSE.vma.txt'                                              = 'LICENSE.vma.txt'
+    'licenses\LICENSE.volk.txt'                                             = 'LICENSE.volk.txt'
+    'licenses\LICENSE.zstd.txt'                                             = 'LICENSE.zstd.txt'
+    'licenses\LICENSE.glam.MIT'                                             = 'LICENSE.glam.MIT'
+    'third_party\fefw-recomp\runtime\third_party\amd_ffx_api\LICENSE.txt'   = 'LICENSE.amd_ffx_api.txt'
+    'third_party\fefw-recomp\runtime\third_party\amd_ffx_api_fg\LICENSE.txt'= 'LICENSE.amd_ffx_api_fg.txt'
+    'third_party\fefw-recomp\runtime\third_party\ffx_fsr1\LICENSE.txt'      = 'LICENSE.ffx_fsr1.txt'
+    'third_party\fefw-recomp\runtime\third_party\nvidia_nis\LICENSE.txt'    = 'LICENSE.nvidia_nis.txt'
+    'third_party\fefw-recomp\runtime\third_party\nvidia_streamline\license.txt' = 'LICENSE.nvidia_streamline.txt'
+}
+foreach ($entry in $requiredLicenses.GetEnumerator()) {
+    $src = Join-Path $root $entry.Key
+    Need $src ("required license file ($($entry.Key))")
+    Copy-Item -LiteralPath $src -Destination (Join-Path $lic $entry.Value) -Force
 }
 $notes = @"
 XC2 NS2 recomp - portable package
@@ -370,14 +423,16 @@ Run xc2-launcher.exe. It asks for your own legally dumped copy of the game, reco
 Nothing here is derived from the game. The exe is built on your PC from your own dump; the shader cache is
 translated from your own shaders. The runtime DLL and the tools below are our own code or third-party code.
 
-Bundled tools, each with its own licence:
+Bundled tools and runtime libraries, each with its own licence (full texts under licenses/):
   tools/python         Python 3.13.17 (PSF) with capstone (BSD-3), lz4 (BSD-2), zstandard (BSD-3), pillow (MIT-CMU), numpy (BSD-3), nxrecomp (GPL-3.0)
   tools/pbr            PBR Live Workbench & texture pack authoring helpers (GPL-3.0)
-  tools/spirv_harness  Ryujinx's shader translator (MIT) in a self-contained .NET 10 runtime (MIT)
+  tools/spirv_harness  Ryujinx/Ryubing shader translator (MIT; licenses/LICENSE.Ryubing.MIT) in a self-contained .NET 10 runtime (MIT)
   tools/build/zig      Zig 0.17.0 (MIT); its bundled clang, lld and libc++ carry Apache-2.0 WITH LLVM-exception
   tools/cxxfilt        llvm-cxxfilt (Apache-2.0 WITH LLVM-exception): demangles the lift's symbol names for a dump
-  runtime/xc2_rt.dll   this project and the fefw-recomp runtime (GPL-3.0-or-later)
-  runtime/av*.dll      FFmpeg shared GPL build (GPL-3.0-or-later): the film's hardware decoders; see licenses/FFMPEG-LICENSE.txt
+  fonts/               Source Han Sans SC Regular (SIL OFL-1.1; licenses/OFL-1.1.txt)
+  runtime/xc2_rt.dll   this project and the fefw-recomp runtime (GPL-3.0-or-later), statically linking dav1d (BSD-2-Clause), libvpx + x86inc (BSD-3-Clause / ISC), libvorbis & libogg (BSD-3-Clause), Dear ImGui (MIT), SDL3 (Zlib), VMA & volk (MIT), zstd (BSD-3-Clause), miniz (MIT), nxnative Opus HLE (MIT), xc3_lib/xc3_model (MIT), glam (MIT/Apache-2.0), and AMD/NVIDIA SDK headers (MIT)
+  runtime/avcodec-63.dll, avutil-61.dll, swresample-7.dll
+                       FFmpeg shared LGPL build XC2-FFmpeg-LGPL-7ddf7bc8-01 (LGPL-2.1-or-later): film hardware decoders & Opus; see licenses/FFMPEG-LICENSE.txt, licenses/FFMPEG-NOTICE.txt, and licenses/ffmpeg/. Matching source archive: XC2-FFmpeg-01-source.zip on the same Release page.
 "@
 Set-Content -LiteralPath (Join-Path $lic 'BUNDLED_TOOLS.txt') -Value $notes -Encoding utf8NoBOM
 

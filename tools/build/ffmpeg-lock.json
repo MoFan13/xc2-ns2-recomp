@@ -1,0 +1,47 @@
+{
+  "build": "XC2-FFmpeg-LGPL-7ddf7bc8-01",
+  "license": "LGPL-2.1-or-later",
+  "source_commit": "7ddf7bc8a482cf28b4fab2e63b7093ba35cb6a80",
+  "sdk_dir_name": "XC2-FFmpeg-LGPL-7ddf7bc8-01/SDK",
+  "sdk_zip": "XC2-FFmpeg-01-sdk.zip",
+  "sdk_zip_sha256": "d7cbf3d73b2d95e279c1ad1c62f1318ff190e98c79f56873ef1e2174d7ced0d3",
+  "source_zip": "XC2-FFmpeg-01-source.zip",
+  "source_zip_sha256": "26510337b744ae7c1e68e07c8fa6f3ab29df53d2ef777947c423d3475f692f54",
+  "runtime_dlls": {
+    "avcodec-63.dll": "dda13e6cb3cfcfdcc08d56cae2b8ad50a470303fbcdb7ac99954d3e4ba562a87",
+    "avutil-61.dll": "f902f8cc3938ee1f024d4b94edf2f505640201dfa84941a96a4b2881a9f2b5a0",
+    "swresample-7.dll": "3c668f1e8c20461f54903d4d5f5a4c3c839e1a50fe0dfd7ca77cc18470ba96fe"
+  },
+  "obsolete_dlls": [
+    "avformat-63.dll",
+    "swscale-10.dll"
+  ],
+  "import_libs": {
+    "lib/avcodec.lib": "a2e2201019323491806e3a0a01a89398cfb0b23d30bf4204655e2e2eb1d00990",
+    "lib/avutil.lib": "3571f4e76e8229904373eae4c16dee528f890722a44e635f1405268ad9623ec8",
+    "lib/swresample.lib": "c9419a406015d05a8329134b68215d5ef0516a929c0f3ae4e0d86877f98854ec"
+  },
+  "key_headers": {
+    "include/libavcodec/avcodec.h": "572a4b12685b158f00cee6e1a6f87d45bc05a58ca9cf07d226a8a2ba1a8f8e50",
+    "include/libavutil/avutil.h": "01a511d927eaab20cf57076611ff5649bc6089d2d766c4b20c9d11c3da095efd",
+    "include/libavutil/ffversion.h": "64776f7d88b399e55b5ea7d7c39e2ec8549b4478eb3b8b10c1b00f0fb2d52bcb",
+    "include/libavutil/hwcontext.h": "4059e33d50586f0d68f8bffb768526881c29072cd13194830639d489eee2ab76"
+  },
+  "licenses": {
+    "LICENSE.txt": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30",
+    "NOTICE.txt": "f42133d03343e03a54d6ad5808fddec535f38f4de367de510c588871e8279858",
+    "licenses/FFmpeg-additional-notices.txt": "ee4e9d3f497ed5df30afc5b9cc09b6f9b898931b564896965ef4beb45a68d448",
+    "licenses/FFmpeg-LICENSE.md": "e6dc72d5665a1ebd6dcc841de59278dad4ca77ecc47b03f1064a55c3e9ea8bb8",
+    "licenses/GPLv2-referenced-by-LGPL.txt": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+    "licenses/LLVM.txt": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee",
+    "licenses/MinGW-COPYING": "99a69660981156c21336fdb5661f89341b013c94e4bf9e1c7467b4745718397f",
+    "licenses/MinGW-COPYING.MinGW-w64-runtime.txt": "1db8da07b436c68833c0673ffee3d9fcb2526047f3820b81661865dfedc79a1f",
+    "licenses/MinGW-COPYING.MinGW-w64.txt": "f38e6194bd3bfa1b654f118e5acefe0aead437bbe669eee43957ccc65a7127f1",
+    "licenses/MinGW-COPYING.winpthreads.txt": "63263614cdd29f2f93cba85e992f041b31f9fc7b4033692f31269489a8a1b177",
+    "licenses/MinGW-COPYING.winstorecompat.txt": "fa7368d1f93d890c173177475d8ec7aff265a7d08f1f364d66f74d138978ce36",
+    "licenses/nv-codec-headers.txt": "179fc53ad6d0ce1a23e9cdf3058e4a99ce990d545007154f2800c89ecd1c47f3",
+    "licenses/Vulkan-Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "licenses/Vulkan-Headers.md": "95ad366d23fadf701d355bc45fb8b82ae2d700239471d35d41286ac3b08ff903",
+    "licenses/Vulkan-MIT.txt": "1ca3502222d967f3be5751c55f6b7ee735b5383909c3b501495f54b216dbf227"
+  }
+}

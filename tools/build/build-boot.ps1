@@ -177,7 +177,8 @@ if ($LASTEXITCODE -ne 0) { throw 'compile failed: xc2_voice_hooks.cpp' }
 if ($LASTEXITCODE -ne 0) { throw 'compile failed: xc2_voice_overlay.cpp' }
 
 # FFmpeg's hardware movie decoder (runtime/src/media/video_ffmpeg.cpp): nxrt.lib references avcodec/avutil when the
-# runtime was configured with NXRT_FFMPEG_DIR, so the link needs the same two import libraries.
+# runtime was configured with NXRT_FFMPEG_DIR, so the link needs the same two import libraries. Validate against
+# tools\build\ffmpeg-lock.json so a stale CMakeCache pointing at an old GPL FFmpeg drop is caught immediately.
 $ffLibs = @()
 $ffCache = Join-Path $gfxDir 'CMakeCache.txt'
 if (Test-Path -LiteralPath $ffCache) {
@@ -185,6 +186,18 @@ if (Test-Path -LiteralPath $ffCache) {
     if ($ffLine -and $ffLine.Line -match '=(.+)$') {
         $ffDir = $Matches[1].Trim()
         if ($ffDir -and (Test-Path -LiteralPath (Join-Path $ffDir 'lib\avcodec.lib'))) {
+            $ffLockPath = Join-Path $PSScriptRoot 'ffmpeg-lock.json'
+            if (Test-Path -LiteralPath $ffLockPath) {
+                $ffLock = Get-Content -Raw -LiteralPath $ffLockPath | ConvertFrom-Json
+                foreach ($rel in @('lib/avcodec.lib', 'lib/avutil.lib')) {
+                    $full = Join-Path $ffDir ($rel.Replace('/', '\'))
+                    $got = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLower()
+                    $want = $ffLock.import_libs.$rel.ToLower()
+                    if ($got -ne $want) {
+                        throw "build-boot: $full hash ($got) does not match pinned $($ffLock.build) ($want); reconfigure runtime-gfx with the pinned LGPL SDK"
+                    }
+                }
+            }
             $ffLibs = @((Join-Path $ffDir 'lib\avcodec.lib'), (Join-Path $ffDir 'lib\avutil.lib'))
             Write-Host ('ffmpeg    : ' + $ffDir)
         }

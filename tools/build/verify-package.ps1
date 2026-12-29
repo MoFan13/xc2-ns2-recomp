@@ -114,14 +114,45 @@ Need 'WHATSNEW.txt'
 Need 'licenses'
 Need 'xc2-launcher.exe'
 Need (P (Join-Path 'runtime' 'xc2_rt.dll'))
-# The film's hardware decoders. The runtime loads them from its own directory and the setup copies every runtime DLL
-# beside the exe; a package that lost them still runs, but every 4K opening drops to the CPU decoders (§237, issue #2).
-$ffDlls = @('avcodec-63.dll', 'avformat-63.dll', 'avutil-61.dll', 'swresample-7.dll', 'swscale-10.dll')
-function MaybeNeed([string]$rel) {
-    if ($AllowNoFFmpeg) { Write-Host ("  skip  " + $rel + " (no FFmpeg, on purpose)") } else { Need $rel }
+# The film's hardware decoders & Opus (pinned LGPL-2.1-or-later 3-DLL build). xc2_rt.dll statically imports
+# avcodec-63.dll and avutil-61.dll at load time (and avcodec depends on swresample-7.dll), so a runtime built with
+# FFmpeg fails with 0xC0000135 if any of the three is missing beside xc2_boot.exe (§237, §552, issue #2).
+$ffLock = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'ffmpeg-lock.json') | ConvertFrom-Json
+function Check-PinnedFile([string]$rel, [string]$wantHash) {
+    $full = Join-Path $Path $rel
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { Fail ("missing: " + $rel); return }
+    $got = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLower()
+    if ($got -eq $wantHash.ToLower()) { Ok ($rel + ' (SHA-256 ok)') }
+    else { Fail ("hash mismatch: $rel (got $got, expected $wantHash)") }
 }
 if ($Mode -eq 'package') {
-    foreach ($n in $ffDlls) { MaybeNeed (P (Join-Path 'runtime' $n)) }
+    if ($AllowNoFFmpeg) {
+        Write-Host '  skip  FFmpeg DLLs and FFmpeg licenses (-AllowNoFFmpeg)'
+    } else {
+        foreach ($prop in $ffLock.runtime_dlls.PSObject.Properties) {
+            Check-PinnedFile (P (Join-Path 'runtime' $prop.Name)) $prop.Value
+        }
+        foreach ($old in $ffLock.obsolete_dlls) {
+            Absent (P (Join-Path 'runtime' $old))
+        }
+        $rtDir = Join-Path $Path (P 'runtime')
+        if (Test-Path -LiteralPath $rtDir) {
+            $allowedFf = @($ffLock.runtime_dlls.PSObject.Properties.Name | ForEach-Object { $_.ToLower() })
+            Get-ChildItem -LiteralPath $rtDir -File -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object {
+                $low = $_.Name.ToLower()
+                if (($low -like 'av*.dll' -or $low -like 'sw*.dll') -and ($allowedFf -notcontains $low)) {
+                    Fail ("unexpected FFmpeg DLL in runtime/: " + $_.Name)
+                }
+            }
+        }
+        foreach ($prop in $ffLock.licenses.PSObject.Properties) {
+            $rel = $prop.Name
+            $dstRel = if ($rel -eq 'LICENSE.txt') { 'licenses\FFMPEG-LICENSE.txt' }
+                      elseif ($rel -eq 'NOTICE.txt') { 'licenses\FFMPEG-NOTICE.txt' }
+                      else { Join-Path 'licenses\ffmpeg' (Split-Path -Leaf $rel) }
+            Check-PinnedFile $dstRel $prop.Value
+        }
+    }
     # The bundled overlay face: without it a machine with no Chinese or Korean system font draws '?' for every HUD
     # string taken from the game's message tables (overlay.cpp).
     Need (Join-Path 'fonts' 'SourceHanSansSC-Regular.otf')
@@ -149,16 +180,27 @@ if ($Mode -eq 'package') {
     if (Test-Path -LiteralPath $pyExe) {
         $checkArgs = @('--root', $Path, '--version', $ExpectedVersion)
         if ($Archive) { $checkArgs += @('--archive', $Archive) }
+        if ($AllowNoFFmpeg) { $checkArgs += '--allow-no-ffmpeg' }
         & $pyExe -B (Join-Path $PSScriptRoot 'verify_payload.py') @checkArgs
         if ($LASTEXITCODE -eq 0) { Ok 'payload version, tools, Python distributions and contents' }
         else { Fail 'payload integrity check failed' }
     } else {
         Fail 'missing: tools\python\python.exe'
     }
-} elseif (Test-Path -LiteralPath (Join-Path $Path (P 'runtime\avcodec-63.dll'))) {
-    # An install made from a package that carries them must have them beside the exe: that is where Windows looks,
-    # and an in-place upgrade used to leave them behind (0xC0000135, issue #2).
-    foreach ($n in $ffDlls) { MaybeNeed $n }
+} else {
+    # Installed mode: inspect xc2_rt.dll's actual PE imports instead of trusting whether runtime/avcodec-63.dll happens
+    # to exist, so a runtime built with FFmpeg always enforces the exact 3 pinned DLLs beside xc2_boot.exe.
+    $rtDll = Join-Path $Path (P (Join-Path 'runtime' 'xc2_rt.dll'))
+    $rtImports = if (Test-Path -LiteralPath $rtDll -PathType Leaf) { Get-PeImportedDlls $rtDll } else { @() }
+    $needsFFmpeg = ($rtImports -contains 'avcodec-63.dll') -or (Test-Path -LiteralPath (Join-Path $Path (P 'runtime\avcodec-63.dll')))
+    if ($needsFFmpeg -and -not $AllowNoFFmpeg) {
+        foreach ($prop in $ffLock.runtime_dlls.PSObject.Properties) {
+            Check-PinnedFile $prop.Name $prop.Value
+        }
+        foreach ($old in $ffLock.obsolete_dlls) {
+            Absent $old
+        }
+    }
 }
 Need (P (Join-Path 'engine' 'xc2_setup.py'))
 Need (P 'tools\report.py')

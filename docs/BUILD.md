@@ -149,7 +149,7 @@ that used to end every build is gone.
 
 Writes `xc2\build\release\`: `xc2_rt.dll` (the runtime), `xc2_rt.map` (its linker map - the only table that can name a
 frame inside the DLL in a crash report), `xc2_boot.exe` (a stub linked by the bundled Zig against the same lifted
-libraries), `xc2_boot.names`, and the five FFmpeg DLLs `xc2_rt.dll` imports at load time. This pair, not the monolithic
+libraries), `xc2_boot.names`, and the three LGPL FFmpeg DLLs (`avcodec-63.dll`, `avutil-61.dll`, `swresample-7.dll`) `xc2_rt.dll` imports at load time. This pair, not the monolithic
 exe above, is what `tools\build\make-package.ps1` ships and what `tools\setup\xc2_setup.py` builds for a player - the
 map travels with it, because a player's crash report is where those names are needed.
 

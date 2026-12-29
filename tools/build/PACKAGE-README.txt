@@ -51,20 +51,24 @@ instead, the launcher notices it on the next start - it compares the package's
 PAYLOAD-VERSION with the marker inside app/ - and replaces app/ with the new
 files. Unpacking the same version again just clears the leftover copy away.
 
-xc2_rt.dll, xc2_rt.map and the five FFmpeg DLLs also sit at the root, beside
-xc2_boot.exe: Windows loads them from the game's own folder, so Set up copies
-them out of app/runtime. xc2_boot.names joins them, written by Set up from your
-own copy of the game (those symbol names are the game's, so they are never
-shipped). Leave all of them there. xc2_rt.map is the runtime's symbol
-table: it turns "xc2_rt.dll+0x1a2b" in a crash report into a function name, and
-the runtime ignores a map that does not belong to the DLL it shipped with.
+xc2_rt.dll, xc2_rt.map and the three FFmpeg DLLs (avcodec-63.dll, avutil-61.dll,
+swresample-7.dll) also sit at the root, beside xc2_boot.exe: Windows loads them
+from the game's own folder, so Set up copies them out of app/runtime.
+xc2_boot.names joins them, written by Set up from your own copy of the game
+(those symbol names are the game's, so they are never shipped). Leave all of
+them there. xc2_rt.map is the runtime's symbol table: it turns
+"xc2_rt.dll+0x1a2b" in a crash report into a function name, and the runtime
+ignores a map that does not belong to the DLL it shipped with.
 
-The other file on the release page
-----------------------------------
+The other files on the release page
+-----------------------------------
   XC2-package-dist-@VERSION@.zip  THIS: what you download to play
   xc2-launcher-@VERSION@-src.zip  the launcher's C++/Rust/JS source, for people who
                               want to read or build the launcher. You do NOT need
                               it to play.
+  XC2-FFmpeg-01-source.zip    corresponding source and reproducible build scripts
+                              for the bundled LGPL-2.1-or-later FFmpeg DLLs. You
+                              do NOT need it to play.
 
 If something goes wrong
 -----------------------

@@ -24,16 +24,22 @@ their path; components fetched at build time by CMake (`FetchContent`, see
 
 ## Shipped in the release package
 
+All license texts required for shipped binaries and statically linked runtime libraries are copied into `licenses\`
+inside the release package so the unpacked archive is self-contained without broken repository-relative paths.
+
 | component | where | licence |
 |---|---|---|
 | SPIRV-Tools `spirv-val.exe` (the harness validates every translated shader with it) | `tools\spirv-val\` | Apache-2.0 (see its `LICENSE.txt` there) |
-| FFmpeg, shared GPL build `avcodec-63 / avformat-63 / avutil-61 / swresample-7 / swscale-10` (the film's hardware decoders through libavcodec + D3D11VA) | `runtime\` next to `xc2_boot.exe` | GPL-3.0-or-later; full text in `licenses\FFMPEG-LICENSE.txt` |
+| FFmpeg, shared LGPL build `XC2-FFmpeg-LGPL-7ddf7bc8-01` (`avcodec-63.dll`, `avutil-61.dll`, `swresample-7.dll`: AV1/VP8/VP9 hardware decoders + Opus decoder) | `runtime\` next to `xc2_boot.exe` | **LGPL-2.1-or-later**; full text in `licenses\FFMPEG-LICENSE.txt`, notices in `licenses\FFMPEG-NOTICE.txt` and `licenses\ffmpeg\` |
 
-FFmpeg is executed as a library, unmodified, from the shared build published at
-<https://github.com/BtbN/FFmpeg-Builds> (`ffmpeg-master-latest-win64-gpl-shared`). The runtime that loads it is
-GPL-3.0-or-later, so the combination stays under the same licence. Corresponding source for the FFmpeg libraries: the
-same release tree (`ffmpeg-master-latest-win64-gpl-shared` publishes the matching sources next to the binaries), or on
-request — written offers are honoured for three years from the release date.
+FFmpeg is built unmodified from upstream commit `7ddf7bc8a482cf28b4fab2e63b7093ba35cb6a80` with `--disable-gpl`,
+`--disable-version3`, `--disable-nonfree`, and `--enable-shared` (retaining only AV1, VP8, VP9, and Opus decoders/parsers
+plus D3D11VA, Vulkan Video, and NVDEC hardware acceleration; external build headers: Vulkan-Headers `1.4.363.0` and
+nv-codec-headers `f2053071`). The runtime (`xc2_rt.dll`, GPL-3.0-or-later) dynamically links `avcodec-63.dll` and
+`avutil-61.dll`, keeping the combination GPL-3.0-or-later compatible while preserving dynamic library replaceability.
+The matching corresponding source archive (`XC2-FFmpeg-01-source.zip`, with reproducible build instructions in
+`PUBLIC-BUILD.md` and pinned SHA-256 checksums) is distributed alongside the release binaries on the same GitHub Release
+page.
 
 ## Tool sources
 
@@ -67,17 +73,21 @@ The tools under `third_party/fefw-recomp/tools/` keep their licence copies next 
 
 ## Fetched at build time
 
-| component | fetched by | licence |
-|---|---|---|
-| SDL3 | `runtime/cmake/gfx_deps.cmake` | Zlib |
-| Vulkan-Headers | idem | Apache-2.0 |
-| volk | idem | MIT |
-| VulkanMemoryAllocator | idem | MIT |
-| Dear ImGui | idem | MIT |
-| zstd | idem | BSD-3-Clause |
-| astc-encoder / bc7enc_rdo | texture transcoder step | Apache-2.0 / MIT |
-| Ryujinx packages | `third_party/fefw-recomp/tools/shaders/scripts/setup_ryujinx.ps1` | MIT |
-| `xc3_lib` / `xc3_model` (0.23.0) | `crates/ontos/Cargo.toml` | MIT |
+| component | fetched by | licence | bundled copy |
+|---|---|---|---|
+| SDL3 | `runtime/cmake/gfx_deps.cmake` | Zlib | `licenses/LICENSE.sdl3.txt` |
+| Vulkan-Headers | idem | Apache-2.0 / MIT | `licenses/ffmpeg/Vulkan-Apache-2.0.txt` |
+| volk | idem | MIT | `licenses/LICENSE.volk.txt` |
+| VulkanMemoryAllocator | idem | MIT | `licenses/LICENSE.vma.txt` |
+| Dear ImGui (`v1.92.9b`) | idem | MIT | `licenses/LICENSE.imgui.txt` |
+| zstd | idem | BSD-3-Clause | `licenses/LICENSE.zstd.txt` |
+| libvpx (`1.16.0#3`, incl. `x86inc`) | `runtime/cmake/media_deps.cmake` (vcpkg) | BSD-3-Clause / ISC | `licenses/COPYING.libvpx` |
+| libvorbis (`1.3.7#4`) | idem | BSD-3-Clause | `licenses/COPYING.libvorbis` |
+| libogg | idem | BSD-3-Clause | `licenses/COPYING.libogg` |
+| astc-encoder / bc7enc_rdo | texture transcoder step | Apache-2.0 / MIT | `third_party/fefw-recomp/tools/textures/licenses/` |
+| Ryujinx / Ryubing packages | `third_party/fefw-recomp/tools/shaders/scripts/setup_ryujinx.ps1` | MIT | `licenses/LICENSE.Ryubing.MIT` |
+| `xc3_lib` / `xc3_model` (`0.23.0`) | `crates/ontos/Cargo.toml` | MIT | `licenses/LICENSE.xc3_lib.MIT` |
+| `glam` (`0.33.12`) | `crates/ontos/Cargo.toml` | MIT / Apache-2.0 | `licenses/LICENSE.glam.MIT` |
 
 ## External tools the build expects on the machine
 
