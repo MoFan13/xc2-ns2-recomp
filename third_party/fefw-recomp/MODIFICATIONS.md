@@ -723,3 +723,7 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
   - Reject zero/degenerate-radius lights (`pos_rad.w <= 0.05` or `inv_rad <= 1e-5`) and wide dim mid-air ambient-fill lights (`eff_rad > 18m && lmax < 0.40`, `lmax < 0.06` with smooth visibility ramp).
   - Clamp `halo_rad` strictly within `eff_rad * 0.90`, multiply by native `att_params` falloff, and soften the near-center singularity (`core_r2 + d*d`) so point/spot light volumes never clip to rectangular cluster tiles or flicker during camera motion.
   - Use luminance-adaptive temporal reprojection blend (`0.14..0.65`) so intensity-varying lights update cleanly without blocky history trails. Regenerated `pbr_shaders.inc` (22/22 `spirv-val` PASS).
+
+## 2026-12-29 - Continuous fullscreen bounds drift recovery on Win32 (#277)
+
+- In `runtime/src/gfx/platform.cpp`, extend `ensure_fullscreen_bounds()` with a 15-second post-fullscreen settle watchdog (200 ms interval in `pump_events()`) plus event-driven checks on `SDL_EVENT_WINDOW_MOVED` / `RESIZED` / `PIXEL_SIZE_CHANGED` / `ENTER_FULLSCREEN` / `RESTORED` / `FOCUS_GAINED` (re-entrancy and burst-capped, silent when aligned, skipping minimized windows) so late startup offsets (such as `(-8,-31)` after `play mode started`) are snapped back to `MONITORINFO::rcMonitor` automatically.

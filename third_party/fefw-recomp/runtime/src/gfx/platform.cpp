@@ -30,12 +30,26 @@ namespace {
 
 constexpr const char* kTag = "platform";
 constexpr Uint64 kFullscreenWaitMs = 2000;
+#ifdef _WIN32
+constexpr Uint64 kFullscreenSettleMs = 15000;
+constexpr Uint64 kFullscreenCheckIntervalMs = 200;
+constexpr Uint64 kFullscreenSnapWindowMs = 2000;
+constexpr int kFullscreenMaxSnapsPerWindow = 8;
+#endif
 
 // All SDL state lives in this file. Everything runs on the thread that created the window.
 bool g_inited = false;
 bool g_quit = false;
 SDL_Window* g_window = nullptr;
 char g_title[192] = {};   // the last title set on the window (window_title()); the overlay's title note reads it back
+#ifdef _WIN32
+Uint64 g_fs_settle_until = 0;
+Uint64 g_fs_last_check = 0;
+Uint64 g_fs_snap_window_start = 0;
+int g_fs_snap_count = 0;
+bool g_fs_snapping = false;
+bool g_fs_check_pending = false;
+#endif
 
 struct OpenPad {
     SDL_JoystickID id;
@@ -295,7 +309,17 @@ void translate(const SDL_Event& ev) {
             break;
         }
 
+        case SDL_EVENT_WINDOW_MOVED:
+        case SDL_EVENT_WINDOW_RESIZED:
+#ifdef _WIN32
+            g_fs_check_pending = true;
+#endif
+            break;
+
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
+#ifdef _WIN32
+            g_fs_check_pending = true;
+#endif
             input::Event e = make_event(input::EventType::WindowResized, ts);
             e.u.window.w = ev.window.data1;
             e.u.window.h = ev.window.data2;
@@ -304,6 +328,9 @@ void translate(const SDL_Event& ev) {
         }
 
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
+#ifdef _WIN32
+            g_fs_check_pending = true;
+#endif
             input::queue_push(make_event(input::EventType::WindowFocusGained, ts));
             break;
 
@@ -316,11 +343,17 @@ void translate(const SDL_Event& ev) {
             break;
 
         case SDL_EVENT_WINDOW_RESTORED:
+#ifdef _WIN32
+            g_fs_check_pending = true;
+#endif
             input::queue_push(make_event(input::EventType::WindowRestored, ts));
             break;
 
         case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
         case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: {
+#ifdef _WIN32
+            if (ev.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN) g_fs_check_pending = true;
+#endif
             input::Event e = make_event(input::EventType::WindowFullscreenChanged, ts);
             e.flags = static_cast<uint8_t>(ev.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN ? input::kFlagFullscreen : 0);
             current_pixel_size(&e.u.window.w, &e.u.window.h);
@@ -401,6 +434,14 @@ void destroy_window() {
     if (!g_window) return;
     SDL_DestroyWindow(g_window);
     g_window = nullptr;
+#ifdef _WIN32
+    g_fs_settle_until = 0;
+    g_fs_last_check = 0;
+    g_fs_snap_window_start = 0;
+    g_fs_snap_count = 0;
+    g_fs_snapping = false;
+    g_fs_check_pending = false;
+#endif
 }
 
 bool has_window() { return g_window != nullptr; }
@@ -507,12 +548,26 @@ bool set_fullscreen(FullscreenMode mode, int w, int h, float hz) {
     if (!reached) NXLOG_W(kTag, "set_fullscreen(%d): SDL did not report the new state within %llu ms",
                           static_cast<int>(mode), static_cast<unsigned long long>(kFullscreenWaitMs));
     else if (mode != FullscreenMode::Windowed) ensure_fullscreen_bounds();
+#ifdef _WIN32
+    else {
+        g_fs_settle_until = 0;
+        g_fs_check_pending = false;
+        g_fs_snap_count = 0;
+    }
+#endif
     return reached;
 }
 
-void ensure_fullscreen_bounds() {
 #ifdef _WIN32
-    if (!g_window || !visible() || fullscreen_mode() == FullscreenMode::Windowed) return;
+void ensure_fullscreen_bounds_impl(bool log_when_ok, bool arm_settle) {
+    if (!g_window || g_fs_snapping || !visible() || minimized() || fullscreen_mode() == FullscreenMode::Windowed) return;
+    const Uint64 now = SDL_GetTicks();
+    if (arm_settle) {
+        g_fs_settle_until = now + kFullscreenSettleMs;
+        g_fs_last_check = now;
+        g_fs_snap_count = 0;
+        g_fs_snap_window_start = now;
+    }
     HWND hwnd = static_cast<HWND>(native_hwnd());
     if (!hwnd) return;
     HMONITOR mon = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -522,6 +577,20 @@ void ensure_fullscreen_bounds() {
     if (!mon || !::GetMonitorInfoW(mon, &mi) || !::GetWindowRect(hwnd, &wr)) return;
     const RECT& mr = mi.rcMonitor;
     if (wr.left != mr.left || wr.top != mr.top || wr.right != mr.right || wr.bottom != mr.bottom) {
+        if (now - g_fs_snap_window_start > kFullscreenSnapWindowMs) {
+            g_fs_snap_window_start = now;
+            g_fs_snap_count = 0;
+        }
+        if (g_fs_snap_count >= kFullscreenMaxSnapsPerWindow) {
+            if (g_fs_snap_count == kFullscreenMaxSnapsPerWindow) {
+                ++g_fs_snap_count;
+                NXLOG_W(kTag, "fullscreen bounds snap paused after %d attempts in %llu ms",
+                        kFullscreenMaxSnapsPerWindow, static_cast<unsigned long long>(kFullscreenSnapWindowMs));
+            }
+            return;
+        }
+        ++g_fs_snap_count;
+        g_fs_snapping = true;
         NXLOG_W(kTag,
                 "fullscreen window rect (%ld,%ld)-(%ld,%ld) != monitor (%ld,%ld)-(%ld,%ld); snapping",
                 wr.left, wr.top, wr.right, wr.bottom, mr.left, mr.top, mr.right, mr.bottom);
@@ -532,10 +601,18 @@ void ensure_fullscreen_bounds() {
             NXLOG_I(kTag, "fullscreen window rect after snap: (%ld,%ld)-(%ld,%ld)",
                     wr.left, wr.top, wr.right, wr.bottom);
         }
-    } else {
+        g_fs_check_pending = false;
+        g_fs_snapping = false;
+    } else if (log_when_ok) {
         NXLOG_I(kTag, "fullscreen window rect (%ld,%ld)-(%ld,%ld) matches monitor",
                 wr.left, wr.top, wr.right, wr.bottom);
     }
+}
+#endif
+
+void ensure_fullscreen_bounds() {
+#ifdef _WIN32
+    ensure_fullscreen_bounds_impl(true, true);
 #endif
 }
 
@@ -667,6 +744,22 @@ int pump_events(bool wait, int timeout_ms) {
         translate(ev);
         have = SDL_PollEvent(&ev);
     }
+#ifdef _WIN32
+    if (g_window && !g_fs_snapping && fullscreen_mode() != FullscreenMode::Windowed) {
+        if (g_fs_check_pending) {
+            g_fs_check_pending = false;
+            ensure_fullscreen_bounds_impl(false, false);
+        } else if (g_fs_settle_until != 0) {
+            const Uint64 now = SDL_GetTicks();
+            if (now >= g_fs_settle_until) {
+                g_fs_settle_until = 0;
+            } else if (now - g_fs_last_check >= kFullscreenCheckIntervalMs) {
+                g_fs_last_check = now;
+                ensure_fullscreen_bounds_impl(false, false);
+            }
+        }
+    }
+#endif
     return handled;
 }
 

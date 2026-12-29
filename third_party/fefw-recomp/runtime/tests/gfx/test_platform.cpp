@@ -210,9 +210,11 @@ NXTEST(borderless_fullscreen_toggle) {
     CHECK(platform::set_fullscreen(platform::FullscreenMode::Borderless));
     CHECK(platform::fullscreen_mode() == platform::FullscreenMode::Borderless);
     platform::ensure_fullscreen_bounds();
+    platform::pump_events(false, 0);
     CHECK(platform::set_fullscreen(platform::FullscreenMode::Windowed));
     CHECK(platform::fullscreen_mode() == platform::FullscreenMode::Windowed);
     platform::ensure_fullscreen_bounds();
+    platform::pump_events(false, 0);
 }
 
 // ---- (5) relative mouse and synthetic motion ------------------------------------------------------------------------
