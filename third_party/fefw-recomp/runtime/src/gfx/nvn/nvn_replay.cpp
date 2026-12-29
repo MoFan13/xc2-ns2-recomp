@@ -2366,6 +2366,81 @@ void vol3d_prepare(const ProgLayout& pl) {
 
 // Makes the textures a draw samples current (uploaded, in their sampled layout) and the storage images it binds writable (GENERAL).
 // Ends the pass when it has to touch images. The depth attachment itself is left to the pass.
+// Lightweight burst histogram for diagnosing sustained high-rate texture uploads (#294).
+// Zero overhead when idle: only allocates/prints if >= 256 uploads occur inside a 5 s window.
+void note_tex_upload_burst(const Texture* t, bool prologue) {
+    if (!t) return;
+    struct Key {
+        uint32_t w, h, levels, fmt;
+        uint64_t bytes;
+        uint8_t coh;
+        bool operator==(const Key& o) const {
+            return w == o.w && h == o.h && levels == o.levels && fmt == o.fmt && bytes == o.bytes && coh == o.coh;
+        }
+    };
+    struct Bucket {
+        Key k;
+        uint32_t count = 0;
+        uint32_t pro_count = 0;
+        uint64_t sample_off = 0;
+        uint32_t sample_id = 0;
+    };
+    static uint64_t win_start_ms = 0;
+    static uint32_t win_total = 0;
+    static uint32_t win_pro = 0;
+    static uint64_t win_bytes = 0;
+    static std::vector<Bucket> buckets;
+
+    const uint64_t now_ms = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    if (win_start_ms == 0) win_start_ms = now_ms;
+
+    ++win_total;
+    if (prologue) ++win_pro;
+    win_bytes += t->storage_size;
+    const Key k{static_cast<uint32_t>(t->b.width), static_cast<uint32_t>(t->b.height), t->levels,
+                static_cast<uint32_t>(t->b.format), t->storage_size, static_cast<uint8_t>(t->cpu_coherent ? 1 : 0)};
+    bool found = false;
+    for (auto& b : buckets) {
+        if (b.k == k) {
+            ++b.count;
+            if (prologue) ++b.pro_count;
+            found = true;
+            break;
+        }
+    }
+    if (!found && buckets.size() < 64u) {
+        buckets.push_back(Bucket{k, 1u, prologue ? 1u : 0u, static_cast<uint64_t>(t->b.offset), t->id});
+    }
+
+    if (now_ms - win_start_ms >= 5000u) {
+        if (win_total >= 256u) {
+            std::sort(buckets.begin(), buckets.end(),
+                      [](const Bucket& a, const Bucket& b) { return a.count > b.count; });
+            std::string top;
+            const size_t lim = std::min<size_t>(buckets.size(), 3u);
+            for (size_t i = 0; i < lim; ++i) {
+                const Bucket& b = buckets[i];
+                char buf[160];
+                std::snprintf(buf, sizeof(buf), "%s%ux%ux%u(fmt=%u,%lluKiB,coh=%u,id=%u,off=0x%llx):%u(pro=%u)",
+                              i ? "; " : "", b.k.w, b.k.h, b.k.levels, b.k.fmt,
+                              static_cast<unsigned long long>(b.k.bytes >> 10),
+                              static_cast<unsigned>(b.k.coh), b.sample_id,
+                              static_cast<unsigned long long>(b.sample_off), b.count, b.pro_count);
+                top += buf;
+            }
+            NXLOG_I(kTag, "tex_upload_burst: %u uploads (%u prologue, %llu KiB) in %.1fs | top: %s",
+                    win_total, win_pro, static_cast<unsigned long long>(win_bytes >> 10),
+                    static_cast<double>(now_ms - win_start_ms) * 0.001, top.c_str());
+        }
+        win_start_ms = now_ms;
+        win_total = 0;
+        win_pro = 0;
+        win_bytes = 0;
+        buckets.clear();
+    }
+}
+
 void prepare_textures(const ProgLayout& pl) {
     vol3d_prepare(pl);
     // kept from call to call (render thread; never re-entered): three heap allocations a draw otherwise
@@ -2534,6 +2609,7 @@ void prepare_textures(const ProgLayout& pl) {
                         out_texture_read(t);
                         tex_ensure_current(t, pf);
                         tex_transition(t, pf, tex_sampled_layout(t));
+                        note_tex_upload_burst(t, true);
                         ++n_pro;
                     }
                     need.erase(std::remove_if(need.begin(), need.end(), [](Texture* t) { return tex_layout(t) == tex_sampled_layout(t) && !t->cpu_dirty.load(); }),
@@ -8417,6 +8493,7 @@ void replay_begin_submit(Frame& f) {
                     out_texture_read(t);
                     tex_ensure_current(t, f);
                     tex_transition(t, f, tex_sampled_layout(t));
+                    note_tex_upload_burst(t, false);
                     bytes += t->storage_size;
                     ++n;
                 }
