@@ -114,31 +114,47 @@ struct SemanticTexHit {
     uint16_t flags = 0;
 };
 
+struct SemIdTarget {
+    gfx::Image img;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    uint32_t w = 0;
+    uint32_t h = 0;
+    uint64_t last_frame = 0;
+    bool used_this_frame = false;
+};
+
+constexpr size_t kMaxSemIdTargets = 4;
+
 bool g_sem_table_tried = false;
 std::vector<SemanticMatDiskEntry> g_sem_table;
 std::unordered_map<uint32_t, SemanticTexHit> g_sem_tex_cache;
-gfx::Image g_pbr_sem_img;
-VkImageLayout g_pbr_sem_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-uint32_t g_pbr_sem_w = 0, g_pbr_sem_h = 0;
-bool g_pbr_sem_used_this_frame = false;
+std::vector<SemIdTarget> g_pbr_sem_targets;
+uint64_t g_pbr_sem_frame_seq = 0;
 
-void sem_transition(VkCommandBuffer cb, VkImageLayout new_layout) {
-    if (!g_pbr_sem_img || g_pbr_sem_layout == new_layout) return;
+void sem_transition(SemIdTarget& t, VkCommandBuffer cb, VkImageLayout new_layout) {
+    if (!t.img || t.layout == new_layout) return;
     VkImageMemoryBarrier2 mb = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     mb.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
     mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-    mb.oldLayout = g_pbr_sem_layout;
+    mb.oldLayout = t.layout;
     mb.newLayout = new_layout;
     mb.srcQueueFamilyIndex = mb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    mb.image = g_pbr_sem_img.image;
+    mb.image = t.img.image;
     mb.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VkDependencyInfo di = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     di.imageMemoryBarrierCount = 1;
     di.pImageMemoryBarriers = &mb;
     vkCmdPipelineBarrier2(cb, &di);
-    g_pbr_sem_layout = new_layout;
+    t.layout = new_layout;
+}
+
+SemIdTarget* find_sem_target(uint32_t w, uint32_t h) {
+    for (auto& t : g_pbr_sem_targets) {
+        if (t.img && t.w == w && t.h == h) return &t;
+    }
+    return nullptr;
 }
 
 void ensure_sem_table_loaded() {
@@ -247,7 +263,8 @@ void reset_pbr_per_frame_state(bool clear_gbuf_refs) {
     g_pbr_gbuf_draws = 0;
     g_pbr_gbuf_draws_after = 0;
     g_vanilla_bloom_pending = false;
-    g_pbr_sem_used_this_frame = false;
+    ++g_pbr_sem_frame_seq;
+    for (auto& t : g_pbr_sem_targets) t.used_this_frame = false;
     if (g_pbr_waterfall_total_draws == 0) {
         extras::pbr_note_waterfall_live_status(extras::PbrWaterfallLiveStatus{});
     }
@@ -383,10 +400,9 @@ void pbr_capture_now(const char* trigger) {
                             vel_id, static_cast<int>(vel_fmt));
                 }
                 VkImage sem_img = VK_NULL_HANDLE;
-                if (g_pbr_sem_used_this_frame && g_pbr_sem_img &&
-                    g_pbr_sem_w == ce.width && g_pbr_sem_h == ce.height) {
-                    sem_transition(F->cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-                    sem_img = g_pbr_sem_img.image;
+                if (SemIdTarget* st = find_sem_target(ce.width, ce.height); st && st->used_this_frame) {
+                    sem_transition(*st, F->cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                    sem_img = st->img.image;
                 }
                 g_pbr_capture.valid = extras::pbr_capture_gbuffer(&device(), F->cb,
                                             tex_image(col), tex_vk_format(col),
@@ -1686,7 +1702,7 @@ void replay_pbr_before_clear_target(Texture* ct, const char* trigger) {
 
 bool replay_pbr_sem_id_begin_pass(uint32_t ncolor, const Ref<Texture> color_tex[8], Texture* depth_tex,
                                   VkExtent2D extent, VkImageView* out_view, bool* out_clear) {
-    if (!extras::pbr_semantic_id_wanted() || !out_view || !out_clear) return false;
+    if (!extras::pbr_semantic_id_wanted() || !extras::pbr_lighting_wanted() || !out_view || !out_clear) return false;
     if (ncolor < 4u || ncolor > 7u || !depth_tex || extent.width < 320u || extent.height < 180u) return false;
     Texture* c0 = color_tex[0].get();
     Texture* c1 = color_tex[1].get();
@@ -1701,11 +1717,31 @@ bool replay_pbr_sem_id_begin_pass(uint32_t ncolor, const Ref<Texture> color_tex[
                       f2 == VK_FORMAT_R16G16B16A16_SFLOAT);
     if (!ok0 || !ok1 || !ok2) return false;
 
+    Frame* F = replay_host_frame();
+    if (!F) return false;
+
     ensure_sem_table_loaded();
-    if (!g_pbr_sem_img || g_pbr_sem_w != extent.width || g_pbr_sem_h != extent.height) {
-        if (g_pbr_sem_img) {
-            device().destroy_image(g_pbr_sem_img);
-            g_pbr_sem_img = gfx::Image{};
+    SemIdTarget* t = find_sem_target(extent.width, extent.height);
+    if (!t) {
+        // Keep up to kMaxSemIdTargets per-resolution R8_UINT targets so secondary views (e.g. 344x256 / 688x512
+        // cutscenes or portrait previews alongside 2292x960 main G-buffer) never thrash or destroy an in-flight
+        // attachment (#278). Any eviction retires the VkImage via defer_destroy() after the GPU timeline passes.
+        if (g_pbr_sem_targets.size() >= kMaxSemIdTargets) {
+            auto victim = g_pbr_sem_targets.end();
+            for (auto it = g_pbr_sem_targets.begin(); it != g_pbr_sem_targets.end(); ++it) {
+                if (victim == g_pbr_sem_targets.end() ||
+                    (victim->used_this_frame && !it->used_this_frame) ||
+                    (victim->used_this_frame == it->used_this_frame && it->last_frame < victim->last_frame)) {
+                    victim = it;
+                }
+            }
+            if (victim != g_pbr_sem_targets.end()) {
+                if (victim->img) {
+                    gfx::Image old = victim->img;
+                    defer_destroy([old]() mutable { device().destroy_image(old); });
+                }
+                g_pbr_sem_targets.erase(victim);
+            }
         }
         gfx::ImageDesc d;
         d.format = VK_FORMAT_R8_UINT;
@@ -1714,23 +1750,24 @@ bool replay_pbr_sem_id_begin_pass(uint32_t ncolor, const Ref<Texture> color_tex[
         d.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                   VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         d.name = "pbr_gbuf_sem_id";
-        if (device().create_image(d, &g_pbr_sem_img) != VK_SUCCESS) {
-            g_pbr_sem_w = g_pbr_sem_h = 0;
-            g_pbr_sem_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        SemIdTarget nt;
+        if (device().create_image(d, &nt.img) != VK_SUCCESS) {
             return false;
         }
-        g_pbr_sem_w = extent.width;
-        g_pbr_sem_h = extent.height;
-        g_pbr_sem_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-        g_pbr_sem_used_this_frame = false;
+        nt.w = extent.width;
+        nt.h = extent.height;
+        nt.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        nt.last_frame = g_pbr_sem_frame_seq;
+        nt.used_this_frame = false;
+        g_pbr_sem_targets.push_back(nt);
+        t = &g_pbr_sem_targets.back();
     }
 
-    Frame* F = replay_host_frame();
-    if (!F) return false;
-    sem_transition(F->cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    *out_view = g_pbr_sem_img.view;
-    *out_clear = !g_pbr_sem_used_this_frame;
-    g_pbr_sem_used_this_frame = true;
+    sem_transition(*t, F->cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    *out_view = t->img.view;
+    *out_clear = !t->used_this_frame;
+    t->used_this_frame = true;
+    t->last_frame = g_pbr_sem_frame_seq;
     return true;
 }
 
@@ -1761,13 +1798,14 @@ uint32_t replay_pbr_sem_id_for_draw(const ProgLayout& pl) {
 }
 
 void replay_pbr_hdr_shutdown() {
-    if (g_pbr_sem_img) {
-        device().destroy_image(g_pbr_sem_img);
-        g_pbr_sem_img = gfx::Image{};
+    for (auto& t : g_pbr_sem_targets) {
+        if (t.img) {
+            device().destroy_image(t.img);
+            t.img = gfx::Image{};
+        }
     }
-    g_pbr_sem_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    g_pbr_sem_w = g_pbr_sem_h = 0;
-    g_pbr_sem_used_this_frame = false;
+    g_pbr_sem_targets.clear();
+    g_pbr_sem_frame_seq = 0;
     g_sem_tex_cache.clear();
     g_sem_table.clear();
     g_sem_table_tried = false;

@@ -441,25 +441,39 @@ def collect_flags(lines, public=True):
         except Exception:
             pass
     # 2. Runtime vs link/prefill stamp check (catches mixed builds after upgrade)
-    rt_dll = ""
-    for cand in (
+    # Note: link-stamp.json records runtime_signature(xc2_rt.lib), whereas prefill-stamp.json
+    # records install_runtime_signature() (xc2_rt.dll). Compare each stamp against its own file.
+    def _first_file(cands):
+        for cand in cands:
+            if os.path.isfile(cand):
+                return cand
+        return ""
+
+    rt_dll = _first_file((
         os.path.join(ROOT, "xc2_rt.dll"),
         os.path.join(ROOT, "app", "runtime", "xc2_rt.dll"),
         os.path.join(ROOT, "runtime", "xc2_rt.dll"),
+    ))
+    rt_lib = _first_file((
+        os.path.join(ROOT, "app", "runtime", "xc2_rt.lib"),
+        os.path.join(ROOT, "runtime", "xc2_rt.lib"),
+        os.path.join(ROOT, "xc2_rt.lib"),
+    ))
+    for label, rel, target_path, target_name in (
+        ("link-stamp", "link-stamp.json", rt_lib, "xc2_rt.lib"),
+        ("prefill-stamp", "prefill-stamp.json", rt_dll, "xc2_rt.dll"),
     ):
-        if os.path.isfile(cand):
-            rt_dll = cand
-            break
-    if rt_dll:
+        if not target_path:
+            continue
+        sp = os.path.join(ROOT, "build", rel)
+        if not os.path.isfile(sp):
+            continue
         try:
-            st = os.stat(rt_dll)
+            st = os.stat(target_path)
             cur = {"size": st.st_size, "mtime": int(st.st_mtime)}
-            for label, rel in (("link-stamp", "link-stamp.json"), ("prefill-stamp", "prefill-stamp.json")):
-                sp = os.path.join(ROOT, "build", rel)
-                if os.path.isfile(sp):
-                    got = json.loads(open(sp, encoding="utf-8").read())
-                    if got.get("size") != cur["size"] or got.get("mtime") != cur["mtime"]:
-                        flags.append("FLAG: %s mismatch vs xc2_rt.dll (mixed build?)" % label)
+            got = json.loads(open(sp, encoding="utf-8").read())
+            if got.get("size") != cur["size"] or got.get("mtime") != cur["mtime"]:
+                flags.append("FLAG: %s mismatch vs %s (mixed build?)" % (label, target_name))
         except Exception:
             pass
     # 3. Mods / ExeFS patches present
