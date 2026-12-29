@@ -16,6 +16,7 @@
 #include "aegis/xc2_dual_aegis.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -81,17 +82,26 @@ constexpr uint32_t kBladeIdPyra                = 1001u;
 constexpr uint32_t kBladeIdMythra              = 1002u;
 constexpr int32_t  kMaxPartyBladeSlots         = 5;  // GfGameParty stores 5 blade handles per party slot (+0x28..+0x48)
 
-constexpr float    kLateralOffsetIdle          = 1.35f;  // opposite side when idle/slow
-constexpr float    kLateralOffsetRun           = 0.45f;  // tuck in toward Rex's safe trail while running (anti-wall-clip)
-constexpr float    kTrailingOffsetIdle         = -1.25f; // staggered behind Rex (not symmetric shoulder-to-shoulder)
-constexpr float    kTrailingOffsetRun          = -1.65f;
-constexpr float    kStartMoveDist              = 2.25f;  // hysteresis: wait until farther before starting to walk
-constexpr float    kStopMoveDist               = 0.55f;  // hysteresis: settle cleanly slightly after active blade
-constexpr float    kWarpSnapDist               = 12.0f;  // fall back to Rex's exact pos on cliffs/warps
+constexpr float    kLateralOffsetIdlePyra      = 1.20f;  // Pyra companion: slightly closer & steadier beside Rex
+constexpr float    kLateralOffsetIdleMythra    = 1.42f;  // Mythra companion: slightly wider & more assertive stance
+constexpr float    kLateralOffsetRunPyra       = 1.00f;
+constexpr float    kLateralOffsetRunMythra     = 1.12f;
+constexpr float    kTrailingOffsetIdlePyra     = -0.80f;
+constexpr float    kTrailingOffsetIdleMythra   = -0.65f;
+constexpr float    kTrailingOffsetRunPyra      = -0.30f; // compensate native AIAgentField chase lag so both Aegises stay on-screen
+constexpr float    kTrailingOffsetRunMythra    = -0.18f;
+constexpr float    kRunDriftTrailAmp           = 0.28f;  // slow organic forward/back breathing while running (~7.5s)
+constexpr float    kRunDriftLatAmp             = 0.16f;  // slow organic lateral breathing while running (~11.3s)
+constexpr float    kCatchupLeadStartDist       = 1.60f;  // start adding forward lead when falling behind during sprints
+constexpr float    kCatchupLeadMax             = 1.40f;  // max forward lead to trigger native sprint catch-up
+constexpr float    kStartMoveDistPyra          = 1.08f;  // gentle desync hysteresis without letting companion fall behind
+constexpr float    kStartMoveDistMythra        = 0.96f;
+constexpr float    kStopMoveDist               = 0.40f;  // settle cleanly on Rex's opposite flank
+constexpr float    kWarpSnapDist               = 10.0f;  // fall back to Rex's exact pos on cliffs/warps
 constexpr float    kEnterFadeSeconds           = 0.25f;
 constexpr uint32_t kReactivateCooldownTicks    = 20u;
 constexpr uint32_t kTrailCapacity              = 64u;
-constexpr uint32_t kTrailLagTicks              = 22u;    // ~0.37s behind Rex's own safe NavMesh path
+constexpr float    kMaxTrailLagDist            = 0.35f;  // tiny spatial lag (framerate-independent) for smooth turns without falling behind
 
 struct Vec3 {
     float x, y, z;
@@ -132,15 +142,28 @@ struct ProbeState {
     // Backup of vanilla formation->members[6] so deactivation never writes -1 (0xFFFFFFFF crashes f_71005d7780).
     Slot6Backup slot6_backup{};
 
-    // Rex breadcrumb ring buffer + hysteresis state for desynchronized, anti-wall-clip companion motion.
+    // Rex breadcrumb ring buffer + organic desync/personality state for framerate-independent flanking.
     TrailSample trail[kTrailCapacity]{};
     uint32_t trail_head = 0;
     uint32_t trail_count = 0;
+    std::chrono::steady_clock::time_point last_trail_tp{};
+    bool has_last_trail_tp = false;
+    float last_dt = 1.0f / 60.0f;
+    float phase_sec = 0.0f;
+    float smoothed_speed = 0.0f;
+    float last_side = 1.0f;
     bool companion_moving = false;
+    bool idle_shifting = false;
     bool has_locked_target = false;
     Vec3 locked_target{};
-    float smoothed_lat = kLateralOffsetIdle;
+    float smoothed_lat = kLateralOffsetIdlePyra;
+    float smoothed_trail = kTrailingOffsetIdlePyra;
     uint32_t idle_ticks = 0;
+    float idle_elapsed_sec = 0.0f;
+    float next_idle_shift_sec = 15.0f;
+    float idle_lat_jitter = 0.0f;
+    float idle_trail_jitter = 0.0f;
+    uint32_t rng_state = 0x51a7c3d9u;
 };
 
 uint64_t g_main_base = 0;
@@ -300,16 +323,64 @@ float dist_xz(const Vec3& a, const Vec3& b) {
     return std::sqrt(dx * dx + dz * dz);
 }
 
+float next_unit_float() {
+    uint32_t x = g_state.rng_state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    g_state.rng_state = x ? x : 0x51a7c3d9u;
+    return static_cast<float>(g_state.rng_state & 0xFFFFu) / 65535.0f;
+}
+
+void roll_idle_stance_offset(bool wide_shift) {
+    if (wide_shift) {
+        // Gentle idle weight-shift (~0.6-0.8m away from current stance inside Rex's opposite comfort zone).
+        const float dir_lat = (g_state.idle_lat_jitter >= 0.0f) ? -1.0f : 1.0f;
+        const float dir_tr  = (g_state.idle_trail_jitter >= 0.0f) ? -1.0f : 1.0f;
+        g_state.idle_lat_jitter   = dir_lat * (0.20f + 0.18f * next_unit_float());
+        g_state.idle_trail_jitter = dir_tr  * (0.25f + 0.25f * next_unit_float());
+        g_state.next_idle_shift_sec = 14.0f + 8.0f * next_unit_float();
+    } else {
+        g_state.idle_lat_jitter   = (next_unit_float() * 2.0f - 1.0f) * 0.15f;
+        g_state.idle_trail_jitter = (next_unit_float() * 2.0f - 1.0f) * 0.22f;
+        g_state.next_idle_shift_sec = 13.0f + 6.0f * next_unit_float();
+    }
+    g_state.idle_elapsed_sec = 0.0f;
+}
+
 void reset_trail() {
     g_state.trail_head = 0;
     g_state.trail_count = 0;
+    g_state.has_last_trail_tp = false;
+    g_state.last_dt = 1.0f / 60.0f;
+    g_state.smoothed_speed = 0.0f;
     g_state.companion_moving = false;
+    g_state.idle_shifting = false;
     g_state.has_locked_target = false;
-    g_state.smoothed_lat = kLateralOffsetIdle;
+    g_state.smoothed_lat = g_state.mythra_was_active ? kLateralOffsetIdlePyra : kLateralOffsetIdleMythra;
+    g_state.smoothed_trail = g_state.mythra_was_active ? kTrailingOffsetIdlePyra : kTrailingOffsetIdleMythra;
     g_state.idle_ticks = 0;
+    g_state.idle_lat_jitter = 0.0f;
+    g_state.idle_trail_jitter = 0.0f;
+    g_state.idle_elapsed_sec = 0.0f;
+    g_state.next_idle_shift_sec = 14.0f + 6.0f * next_unit_float();
 }
 
 void push_rex_trail(const Vec3& pos, const Quat& rot) {
+    const auto now = std::chrono::steady_clock::now();
+    float dt = 1.0f / 60.0f;
+    if (g_state.has_last_trail_tp) {
+        const float elapsed = std::chrono::duration<float>(now - g_state.last_trail_tp).count();
+        if (std::isfinite(elapsed)) {
+            dt = std::fmax(1.0f / 240.0f, std::fmin(elapsed, 0.1f));
+        }
+    }
+    g_state.last_trail_tp = now;
+    g_state.has_last_trail_tp = true;
+    g_state.last_dt = dt;
+    g_state.phase_sec += dt;
+    if (g_state.phase_sec > 6283.185f) g_state.phase_sec -= 6283.185f;
+
     float speed = 0.0f;
     if (g_state.trail_count > 0) {
         const uint32_t prev_idx = (g_state.trail_head + kTrailCapacity - 1u) % kTrailCapacity;
@@ -318,20 +389,31 @@ void push_rex_trail(const Vec3& pos, const Quat& rot) {
         // Reset trail on teleport / large jump so companion does not chase stale coordinates.
         if (d > 8.0f) {
             reset_trail();
+            g_state.last_trail_tp = now;
+            g_state.has_last_trail_tp = true;
         } else {
-            speed = d * 60.0f;  // approx m/s at 60 Hz GameApplet tick
+            speed = d / dt;
         }
     }
-    g_state.trail[g_state.trail_head] = TrailSample{pos, rot, speed};
+    g_state.smoothed_speed += (speed - g_state.smoothed_speed) * 0.25f;
+    g_state.trail[g_state.trail_head] = TrailSample{pos, rot, g_state.smoothed_speed};
     g_state.trail_head = (g_state.trail_head + 1u) % kTrailCapacity;
     if (g_state.trail_count < kTrailCapacity) ++g_state.trail_count;
 }
 
+// Picks a recent Rex trail sample within kMaxTrailLagDist so following stays tight and framerate-independent.
 TrailSample sample_lagged_rex(const Vec3& fallback_pos, const Quat& fallback_rot) {
-    if (g_state.trail_count == 0) return TrailSample{fallback_pos, fallback_rot, 0.0f};
-    const uint32_t lag = (g_state.trail_count > kTrailLagTicks) ? kTrailLagTicks : (g_state.trail_count - 1u);
-    const uint32_t idx = (g_state.trail_head + kTrailCapacity - 1u - lag) % kTrailCapacity;
-    return g_state.trail[idx];
+    if (g_state.trail_count == 0) return TrailSample{fallback_pos, fallback_rot, g_state.smoothed_speed};
+    const uint32_t newest_idx = (g_state.trail_head + kTrailCapacity - 1u) % kTrailCapacity;
+    TrailSample best = g_state.trail[newest_idx];
+    for (uint32_t back = 1u; back < g_state.trail_count; ++back) {
+        const uint32_t idx = (g_state.trail_head + kTrailCapacity - 1u - back) % kTrailCapacity;
+        const TrailSample& cand = g_state.trail[idx];
+        if (dist_xz(fallback_pos, cand.pos) > kMaxTrailLagDist) break;
+        best = cand;
+    }
+    best.speed = g_state.smoothed_speed;
+    return best;
 }
 
 // Computes the companion target position mirrored to Rex's opposite lateral side relative to the active blade.
@@ -342,13 +424,15 @@ Vec3 compute_mirrored_target(const Vec3& anchor_pos, const Quat& anchor_rot,
     float yaw = 0.0f;
     quat_to_xz_basis(anchor_rot, right, forward, yaw);
 
-    float side = 1.0f;  // default to Rex's right
+    float side = g_state.last_side;
     if (has_active_blade) {
         const float dx = active_blade_pos.x - anchor_pos.x;
         const float dz = active_blade_pos.z - anchor_pos.z;
         const float dot_r = dx * right.x + dz * right.z;
-        if (std::fabs(dot_r) > 0.15f) {
+        // Hysteresis prevents side-flipping behind Rex when the active blade briefly crosses the centerline.
+        if (std::fabs(dot_r) > 0.25f) {
             side = (dot_r >= 0.0f) ? -1.0f : 1.0f;
+            g_state.last_side = side;
         }
     }
 
@@ -384,6 +468,15 @@ void write_formation_slot6(int32_t follow_target_idx, uint64_t handle, uint8_t i
     write_guest(slot_addr + 0x00ull, follow_target_idx);
     write_guest(slot_addr + 0x08ull, handle);
     write_guest(slot_addr + 0x10ull, is_stopped);
+}
+
+// Maintains slot 6 follow link without clobbering native is_stopped (+0x10) so native idle AI can settle cleanly.
+void pin_formation_slot6_identity(int32_t follow_target_idx, uint64_t handle) {
+    const uint64_t formation = deref_ptr(g_main_base + kRvaFormationSingleton);
+    if (!formation) return;
+    const uint64_t slot_addr = formation + kOffFormationMembers + kCompanionFormationSlot * kFormationMemberStride;
+    write_guest(slot_addr + 0x00ull, follow_target_idx);
+    write_guest(slot_addr + 0x08ull, handle);
 }
 
 void restore_formation_slot6() {
@@ -615,11 +708,11 @@ void tick_dual_aegis(::Ctx* c) {
             deactivate_companion(c, swapped_to_other ? "aegis_swapped" : "handle_changed", swapped_to_other);
             return;
         }
-        // Keep formation slot 6 pinned in case game logic rewrote it, and record Rex's safe trail.
+        // Keep formation slot 6 linked without clobbering native is_stopped (+0x10), and record Rex's trail.
         const uint64_t rex_prop = deref_ptr(rex_obj + kOffGfObjProperty);
         uint32_t rex_hier = 0;
         if (rex_prop) read_guest(rex_prop + kOffPropPcHierarchy, rex_hier);
-        write_formation_slot6(static_cast<int32_t>(rex_hier), other_h, 0u);
+        pin_formation_slot6_identity(static_cast<int32_t>(rex_hier), other_h);
         Vec3 rex_pos_now{};
         Quat rex_rot_now{};
         if (read_obj_world_transform(rex_obj, rex_pos_now, rex_rot_now)) {
@@ -653,8 +746,10 @@ void tick_dual_aegis(::Ctx* c) {
     const uint64_t active_obj = call_get_obj(c, active_h);
     const bool has_active_pos = active_obj && read_obj_world_transform(active_obj, active_pos, active_rot);
 
+    const float spawn_lat = mythra_active ? kLateralOffsetIdlePyra : kLateralOffsetIdleMythra;
+    const float spawn_trail = mythra_active ? kTrailingOffsetIdlePyra : kTrailingOffsetIdleMythra;
     const Vec3 spawn_pos = compute_mirrored_target(
-        rex_pos, rex_rot, has_active_pos, active_pos, kLateralOffsetIdle, kTrailingOffsetIdle);
+        rex_pos, rex_rot, has_active_pos, active_pos, spawn_lat, spawn_trail);
     Vec3 right{}, forward{};
     float yaw = 0.0f;
     quat_to_xz_basis(rex_rot, right, forward, yaw);
@@ -829,54 +924,126 @@ void wrap_task_field_sensor_execute(::Ctx* c) {
     const uint64_t comp_obj = call_get_obj(c, g_state.other_handle);
     const bool has_comp_pos = comp_obj && read_obj_world_transform(comp_obj, comp_pos, comp_rot);
 
-    // 1. Follow Rex's ~0.37s lagged breadcrumb (always on Rex's own valid NavMesh path -> anti-wall-clip).
+    // 1. Sample a tightly-bounded Rex anchor (<= 0.35m spatial lag, framerate-independent)
+    //    so both Aegises stay flanking Rex on-screen even during full sprints.
     const TrailSample lagged = sample_lagged_rex(rex_pos, rex_rot);
     const bool rex_running = lagged.speed > 1.8f;
+    const bool rex_moving = lagged.speed > 0.25f;
 
-    // 2. Smoothly tuck lateral offset in while running so narrow corridors/walls never snag the companion,
-    //    and open out to the opposite staggered side when Rex slows down or stops.
-    const float desired_lat = rex_running ? kLateralOffsetRun : kLateralOffsetIdle;
-    g_state.smoothed_lat += (desired_lat - g_state.smoothed_lat) * 0.08f;
-    const float trail_off = rex_running ? kTrailingOffsetRun : kTrailingOffsetIdle;
+    // 2. Subtle personality differentiation (Pyra companion vs Mythra companion) + slow organic run breathing.
+    const bool comp_is_pyra = g_state.mythra_was_active;
+    const float base_lat_idle   = comp_is_pyra ? kLateralOffsetIdlePyra   : kLateralOffsetIdleMythra;
+    const float base_lat_run    = comp_is_pyra ? kLateralOffsetRunPyra    : kLateralOffsetRunMythra;
+    const float base_trail_idle = comp_is_pyra ? kTrailingOffsetIdlePyra  : kTrailingOffsetIdleMythra;
+    const float base_trail_run  = comp_is_pyra ? kTrailingOffsetRunPyra   : kTrailingOffsetRunMythra;
+    const float start_move_dist = comp_is_pyra ? kStartMoveDistPyra       : kStartMoveDistMythra;
+    const float lat_lerp        = comp_is_pyra ? 0.10f                    : 0.14f;
+
+    const float run_drift_trail = rex_running ? (kRunDriftTrailAmp * std::sin(g_state.phase_sec * 0.838f)) : 0.0f;
+    const float run_drift_lat   = rex_running ? (kRunDriftLatAmp   * std::sin(g_state.phase_sec * 0.556f + 1.1f)) : 0.0f;
+
+    const float desired_lat = rex_running
+        ? (base_lat_run + run_drift_lat)
+        : (base_lat_idle + g_state.idle_lat_jitter);
+    const float desired_trail = rex_running
+        ? (base_trail_run + run_drift_trail)
+        : (base_trail_idle + g_state.idle_trail_jitter);
+    g_state.smoothed_lat   += (desired_lat   - g_state.smoothed_lat)   * lat_lerp;
+    g_state.smoothed_trail += (desired_trail - g_state.smoothed_trail) * lat_lerp;
 
     Vec3 desired = compute_mirrored_target(
-        lagged.pos, lagged.rot, has_active_pos, active_pos, g_state.smoothed_lat, trail_off);
+        lagged.pos, lagged.rot, has_active_pos, active_pos, g_state.smoothed_lat, g_state.smoothed_trail);
+    if (rex_running && has_comp_pos) {
+        const float lag_dist = dist_xz(comp_pos, desired);
+        if (lag_dist > kCatchupLeadStartDist) {
+            const float lead = std::fmin((lag_dist - kCatchupLeadStartDist) * 0.55f, kCatchupLeadMax);
+            desired = compute_mirrored_target(
+                rex_pos, rex_rot, has_active_pos, active_pos, g_state.smoothed_lat, g_state.smoothed_trail + lead);
+        }
+    }
 
-    // 3. Hysteresis start/stop so Pyra & Mythra do not start/stop on the exact same frame.
+    // 3. No-backtrack start/stop hysteresis + occasional relaxed idle weight-shift.
+    //    When Rex stops, settle in place if already inside a comfortable flanking zone so the companion
+    //    never turns around 180° to step backward and turn back again.
     Vec3 final_target = desired;
     if (has_comp_pos) {
         const float dist_to_rex = dist_xz(comp_pos, rex_pos);
         const float dy_rex = std::fabs(comp_pos.y - rex_pos.y);
+        Vec3 rex_right{}, rex_fwd{};
+        float rex_yaw = 0.0f;
+        quat_to_xz_basis(rex_rot, rex_right, rex_fwd, rex_yaw);
+        const float fwd_proj = (comp_pos.x - rex_pos.x) * rex_fwd.x + (comp_pos.z - rex_pos.z) * rex_fwd.z;
+        const bool clear_of_active = !has_active_pos || (dist_xz(comp_pos, active_pos) >= 0.70f);
+        const bool in_comfort_zone = (dist_to_rex >= 0.90f && dist_to_rex <= 2.05f && fwd_proj <= 0.35f && clear_of_active);
+
         if (dist_to_rex > kWarpSnapDist || dy_rex > 4.5f) {
             // Far away or fell off ledge: snap target directly to Rex to trigger native warp/recovery.
             g_state.companion_moving = true;
+            g_state.idle_shifting = false;
             g_state.has_locked_target = true;
             g_state.locked_target = rex_pos;
             final_target = rex_pos;
             g_state.idle_ticks = 0;
+            g_state.idle_elapsed_sec = 0.0f;
         } else {
             const float dist_to_desired = dist_xz(comp_pos, desired);
             if (!g_state.companion_moving) {
-                if (dist_to_desired > kStartMoveDist) {
+                // Only wake from idle when Rex actually moves far enough (or companion drifted out of comfort zone),
+                // preventing start-up backward shuffle turns.
+                const bool should_start = rex_moving
+                    ? (dist_to_desired > start_move_dist)
+                    : (!in_comfort_zone && dist_to_desired > start_move_dist);
+                if (should_start) {
                     g_state.companion_moving = true;
+                    g_state.idle_shifting = false;
+                    g_state.idle_lat_jitter = 0.0f;
+                    g_state.idle_trail_jitter = 0.0f;
                     g_state.idle_ticks = 0;
+                    g_state.idle_elapsed_sec = 0.0f;
                 } else {
-                    // Stay planted at locked_target (desynchronizes idle/start from active blade).
+                    // Stay planted at locked_target; if Rex stands still for a while, take a small natural step nearby.
                     ++g_state.idle_ticks;
-                    if (!g_state.has_locked_target) {
-                        g_state.locked_target = comp_pos;
-                        g_state.has_locked_target = true;
+                    if (!rex_moving) {
+                        g_state.idle_elapsed_sec += g_state.last_dt;
+                        if (g_state.idle_elapsed_sec >= g_state.next_idle_shift_sec) {
+                            roll_idle_stance_offset(true);
+                            desired = compute_mirrored_target(
+                                rex_pos, rex_rot, has_active_pos, active_pos,
+                                base_lat_idle + g_state.idle_lat_jitter,
+                                base_trail_idle + g_state.idle_trail_jitter);
+                            g_state.companion_moving = true;
+                            g_state.idle_shifting = true;
+                            g_state.locked_target = desired;
+                            g_state.has_locked_target = true;
+                            final_target = desired;
+                        }
+                    } else {
+                        g_state.idle_elapsed_sec = 0.0f;
                     }
-                    final_target = g_state.locked_target;
+                    if (!g_state.companion_moving) {
+                        if (!g_state.has_locked_target) {
+                            g_state.locked_target = comp_pos;
+                            g_state.has_locked_target = true;
+                        }
+                        final_target = g_state.locked_target;
+                    }
                 }
             }
             if (g_state.companion_moving) {
-                g_state.locked_target = desired;
-                g_state.has_locked_target = true;
-                final_target = desired;
-                if (!rex_running && dist_to_desired < kStopMoveDist) {
+                if (rex_moving) g_state.idle_shifting = false;
+                const bool settle_in_place = !rex_moving && !g_state.idle_shifting && in_comfort_zone;
+                const bool reached_target = !rex_running && dist_to_desired < kStopMoveDist;
+                if (settle_in_place || reached_target) {
                     g_state.companion_moving = false;
+                    g_state.idle_shifting = false;
                     g_state.locked_target = comp_pos;
+                    g_state.has_locked_target = true;
+                    g_state.idle_elapsed_sec = 0.0f;
+                    final_target = comp_pos;
+                } else {
+                    g_state.locked_target = desired;
+                    g_state.has_locked_target = true;
+                    final_target = desired;
                 }
             }
         }
