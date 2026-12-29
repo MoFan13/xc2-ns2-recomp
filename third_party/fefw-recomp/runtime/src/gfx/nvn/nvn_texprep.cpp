@@ -459,6 +459,21 @@ void note_uploaded(Texture* t) {
     if (t) t->prep_flags.fetch_or(kUploaded, std::memory_order_acq_rel);
 }
 
+void discard(Texture* t) {
+    if (!t) return;
+    note_uploaded(t);
+    if (!g_state || !enabled()) return;
+    State& s = S();
+    std::lock_guard<std::mutex> lk(s.mu);
+    auto it = s.map.find(t);
+    if (it == s.map.end()) return;
+    Entry& e = it->second;
+    if (e.st == Entry::Running) return;
+    if (e.st == Entry::Waiting) leave_waiting_locked(t);
+    drop_result(e);
+    s.map.erase(it);
+}
+
 bool peek_entry_format(Texture* t, VkFormat& entry) {
     if (!enabled() || !t) return false;
     State& s = S();

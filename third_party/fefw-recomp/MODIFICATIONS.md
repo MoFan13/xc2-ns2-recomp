@@ -1,5 +1,7 @@
 # Modifications to fefw-recomp
 
+2026-12-29 — Fix #294 (walking FPS drop from repeated streamed texture uploads, e.g. with KOS-MOS following Rex): add render-thread content-hash `TexGpu` reuse + bounded LRU recycle cache (384 images / 96 MiB cap, copy-on-write on CPU dirty, cleared on `tex_shutdown`) for immutable block-compressed (`BC`/`ASTC`, `coh=0`) textures in `runtime/src/gfx/nvn/nvn_gpu_texture.cpp`, add `texprep::discard()` in `runtime/src/gfx/nvn/nvn_texprep.{h,cpp}` to drop redundant background prep jobs on adoption, and skip redundant `tex_preupload` uploads in `runtime/src/gfx/nvn/nvn_replay.cpp` when a texture has already adopted a live `VkImage`.
+
 2026-12-29 — Expanded VAMM write-watch regression coverage in `runtime/tests/test_write_watch.cpp` with `vamm_partial_unmap_remap_preserves_neighbors_and_tracks_forgot` and `vamm_concurrent_writer_and_capture_poll_no_missed_final_writes` (partial granule unmap/remap, cross-region isolation, `capture_stats`, and concurrent `capture_poll`).
 
 2026-12-29 — Added overlapping VAMM write-watch regression test (`vamm_overlapping_regions_gap_poll_does_not_steal_writes`) in `runtime/tests/test_write_watch.cpp` covering simultaneously live regions across an unarmed gap, both poll orders, and unmap/remap cycles.

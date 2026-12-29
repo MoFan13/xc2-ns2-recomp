@@ -8489,6 +8489,10 @@ void replay_begin_submit(Frame& f) {
                 for (const Ref<Texture>& rt : ready) {
                     Texture* t = rt.get();
                     if (!t || t->destroyed.load() || !tex_gpu(t)) continue;
+                    if (!t->cpu_dirty.load() && tex_layout(t) != VK_IMAGE_LAYOUT_UNDEFINED) {
+                        tex_transition(t, f, tex_sampled_layout(t));
+                        continue;
+                    }
                     if (n > 0 && bytes + t->storage_size > max_pre_bytes) break;
                     out_texture_read(t);
                     tex_ensure_current(t, f);

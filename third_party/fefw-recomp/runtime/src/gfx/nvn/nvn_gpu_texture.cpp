@@ -17,6 +17,7 @@
 #include <deque>
 #include <filesystem>
 #include <future>
+#include <list>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -54,6 +55,28 @@ namespace nxrt::nvn::be {
 // The Vulkan side of a texture: Texture::gpu points to it (created by gpu::tex_gpu, freed by gpu::tex_destroy).
 static std::mutex g_live_mu;
 static std::set<struct TexGpu*> g_live_set;
+
+struct StaticTexKey {
+    uint64_t hash = 0;
+    uint64_t storage_size = 0;
+    uint32_t width = 0, height = 0, depth = 0;
+    uint32_t levels = 0, layers = 0;
+    int32_t nvn_format = 0, nvn_target = 0;
+    uint32_t block_info = 0;
+    bool operator==(const StaticTexKey& o) const {
+        return hash == o.hash && storage_size == o.storage_size && width == o.width && height == o.height &&
+               depth == o.depth && levels == o.levels && layers == o.layers && nvn_format == o.nvn_format &&
+               nvn_target == o.nvn_target && block_info == o.block_info;
+    }
+};
+struct StaticTexKeyHash {
+    size_t operator()(const StaticTexKey& k) const noexcept {
+        uint64_t h = k.hash ^ (k.storage_size * 0x9e3779b97f4a7c15ull);
+        h ^= (static_cast<uint64_t>(k.width) << 32) | k.height;
+        h ^= (static_cast<uint64_t>(static_cast<uint32_t>(k.nvn_format)) << 16) | k.levels;
+        return static_cast<size_t>(h ^ (h >> 33));
+    }
+};
 
 struct TexGpu {
     bool promoted = false;                              // HDR scene pipeline: an 8-bit sRGB render target kept as RGBA16F (src/gfx/extras/hdr_nvn.h)
@@ -98,6 +121,11 @@ struct TexGpu {
     uint32_t h_ensure = 0, h_skip_uploaded = 0, h_skip_gpu = 0, h_overflow = 0;
     uint32_t h_last_layers = 0, h_last_regions = 0;
     uint64_t h_last_bytes = 0, h_last_nonzero = 0;
+    // Content-hash reuse for immutable block-compressed textures moved by guest pool defragmenters (issue #294).
+    StaticTexKey static_key = {};
+    bool static_indexed = false;
+    bool static_recycled = false;
+    std::list<TexGpu*>::iterator static_lru_it;
 };
 
 // A virtual-pool texture too big to back fully (Mario Kart World's terrain virtual texture caches: 8192x8192 arrays of 68 layers, 1.4 to
@@ -742,6 +770,85 @@ TexGpu* create_texture_gpu(Texture* t, float want_scale) {
     return g;
 }
 
+// ---- Content-hash reuse for immutable streamed BC/ASTC textures (render thread only, issue #294) --------------------------
+// XC2's 564 MiB streaming texture pool runs a greedy compacting defragmenter that memcpy's live BC1/BC3/BC5 textures to new
+// offsets and re-initializes their NVNtexture handles (90-98% byte-identical re-uploads while walking with KOS-MOS). Indexing
+// live and recently-finalized immutable BC/ASTC TexGpu images by full storage content hash lets moved textures adopt the
+// already-uploaded VkImage with zero vkCreateImage, zero untile/staging, and zero vkCmdCopyBufferToImage.
+constexpr size_t kStaticRecycleMaxCount = 384;
+constexpr uint64_t kStaticRecycleMaxBytes = 96ull << 20;
+std::unordered_map<StaticTexKey, TexGpu*, StaticTexKeyHash> g_static_cache;
+std::list<TexGpu*> g_static_recycle;
+uint64_t g_static_recycle_bytes = 0;
+bool g_tex_shutting_down = false;
+
+bool static_reuse_eligible(const Texture& t) {
+    return t.fmt && (t.fmt->bc || t.fmt->astc) && !t.cpu_coherent && !t.overflow && !t.vpool && !t.is_display &&
+           t.mem && t.storage_size >= 4096u && t.b.samples <= 1 && !target_is_multisample(t.b.target);
+}
+
+StaticTexKey make_static_key(const Texture& t, uint64_t hash) {
+    return StaticTexKey{
+        hash, t.storage_size, static_cast<uint32_t>(t.b.width), static_cast<uint32_t>(t.b.height),
+        static_cast<uint32_t>(t.b.depth), t.levels, t.layers, t.b.format, t.b.target,
+        static_cast<uint32_t>(t.block_height_gobs) | (t.block_linear ? 0x10000u : 0u),
+    };
+}
+
+void static_cache_unindex(TexGpu* g) {
+    if (!g) return;
+    if (g->static_recycled) {
+        g_static_recycle.erase(g->static_lru_it);
+        g_static_recycle_bytes = g_static_recycle_bytes >= g->static_key.storage_size
+                                     ? g_static_recycle_bytes - g->static_key.storage_size : 0;
+        g->static_recycled = false;
+    }
+    if (g->static_indexed) {
+        auto it = g_static_cache.find(g->static_key);
+        if (it != g_static_cache.end() && it->second == g) g_static_cache.erase(it);
+        g->static_indexed = false;
+    }
+}
+
+void static_cache_register(const Texture& t, TexGpu* g, uint64_t hash) {
+    if (!g || g->static_indexed || hash == 0 || !static_reuse_eligible(t)) return;
+    const StaticTexKey key = make_static_key(t, hash);
+    if (g_static_cache.find(key) != g_static_cache.end()) return;
+    g->static_key = key;
+    g->static_indexed = true;
+    g_static_cache.emplace(key, g);
+}
+
+TexGpu* static_cache_try_adopt(Texture* t) {
+    if (!t || g_static_cache.empty() || !static_reuse_eligible(*t)) return nullptr;
+    uint64_t h = 0;
+    if (!texprep::hash_storage(*t, h) || h == 0) return nullptr;
+    const StaticTexKey key = make_static_key(*t, h);
+    auto it = g_static_cache.find(key);
+    if (it == g_static_cache.end()) return nullptr;
+    TexGpu* ag = it->second;
+    if (!ag || ag->failed || !ag->uploaded || ag->gpu_written || ag->sparse || !ag->img) return nullptr;
+    if (ag->static_recycled) {
+        g_static_recycle.erase(ag->static_lru_it);
+        g_static_recycle_bytes = g_static_recycle_bytes >= ag->static_key.storage_size
+                                     ? g_static_recycle_bytes - ag->static_key.storage_size : 0;
+        ag->static_recycled = false;
+    }
+    t->gpu = ag;
+    ++ag->refs;
+    t->cpu_dirty.store(false);
+    texprep::discard(t);
+    static uint64_t s_hits = 0, s_bytes = 0;
+    ++s_hits;
+    s_bytes += t->storage_size;
+    if ((s_hits & 1023u) == 1u) {
+        NXLOG_I(kTag, "static_tex_reuse: %llu hits (%llu MiB uploads avoided), cache %zu indexed / %zu recycled (%llu MiB)",
+                static_cast<unsigned long long>(s_hits), static_cast<unsigned long long>(s_bytes >> 20),
+                g_static_cache.size(), g_static_recycle.size(), static_cast<unsigned long long>(g_static_recycle_bytes >> 20));
+    }
+    return ag;
+}
+
 // The texture's image, created on first use. Null when the texture has no usable image (the failure is counted and logged once).
 TexGpu* tex_or_null(Texture* t, float want_scale = 1.0f) {
     if (!t || !active()) return nullptr;
@@ -759,6 +866,7 @@ TexGpu* tex_or_null(Texture* t, float want_scale = 1.0f) {
             return ag;
         }
     }
+    if (TexGpu* reused = static_cache_try_adopt(t)) return reused;
     NXFT_MIN("tex.create", 30000);
     TexGpu* g = create_texture_gpu(t, want_scale);
     return g->failed ? nullptr : g;
@@ -2094,6 +2202,16 @@ void tex_ensure_current(Texture* t, Frame& f) {
     const bool dirty = t->cpu_dirty.load();
     ++g->h_ensure;
     if (g->uploaded && !dirty) { ++g->h_skip_uploaded; return; }   // the image already holds the storage's content
+    if (g->static_indexed) {
+        // Content is being replaced: remove from static reuse cache and copy-on-write if shared with another live Texture.
+        static_cache_unindex(g);
+        if (g->refs > 1) {
+            --g->refs;
+            t->gpu = nullptr;
+            g = create_texture_gpu(t, 1.0f);
+            if (!g || g->failed) return;
+        }
+    }
     nxrt::HitchTimer ht_upload(nxrt::kHpRenderUpload);   // the hitch line: an upload (or its GPU untile) on the render thread
     if (dirty && g->uploaded && stream_on && t->cpu_coherent) {   // an upload for a CPU write (not the first one)
         g->cpu_streak = now - g->cpu_upload_at <= kStreamGap ? g->cpu_streak + 1 : 1;
@@ -2244,6 +2362,10 @@ void tex_ensure_current(Texture* t, Frame& f) {
     if (arm_later) tex_ww_arm_later(t, *g, have_hash, content_hash);
     g->uploaded = true;
     g->gpu_written = false;
+    if (!prep.provisional && !g->static_indexed && !g->depth && !g->promoted && g->scale == 1.0f && static_reuse_eligible(*t)) {
+        if (!have_hash) have_hash = texprep::hash_storage(*t, content_hash);
+        if (have_hash) static_cache_register(*t, g, content_hash);
+    }
     texprep::note_uploaded(t);
     if (prep.provisional) texprep::provisional_uploaded(t);
     else texprep::final_uploaded(t);
@@ -2661,6 +2783,22 @@ VkSampler sampler_for(const SamplerInfo& game_sampler) {
 void tex_destroy(TexGpu* g) {
     if (!g) return;
     if (--g->refs > 0) return;   // another texture object over the same storage still uses the image
+    if (g->static_indexed && !g_tex_shutting_down && g->uploaded && !g->gpu_written && !g->failed && !g->sparse && g->img) {
+        if (!g->static_recycled) {
+            g->static_recycled = true;
+            g_static_recycle.push_back(g);
+            g->static_lru_it = std::prev(g_static_recycle.end());
+            g_static_recycle_bytes += g->static_key.storage_size;
+            while (g_static_recycle.size() > kStaticRecycleMaxCount || g_static_recycle_bytes > kStaticRecycleMaxBytes) {
+                TexGpu* victim = g_static_recycle.front();
+                static_cache_unindex(victim);
+                victim->refs = 1;
+                tex_destroy(victim);
+            }
+        }
+        return;
+    }
+    static_cache_unindex(g);
     {
         std::lock_guard<std::mutex> lk(g_live_mu);
         if (!g_live_set.erase(g)) return;   // already destroyed by tex_shutdown
@@ -2702,7 +2840,12 @@ void tex_shutdown() {
     // must not keep a pointer to the image object that is about to be freed: texture_registry_find_alias would hand it to the next texture
     // made over the same memory, and that texture would use freed memory (a barrier on VK_NULL_HANDLE, or a crash).
     texture_registry_detach_gpu();
-    for (TexGpu* g : left) { g->refs = 1; tex_destroy(g); }
+    g_tex_shutting_down = true;
+    g_static_cache.clear();
+    g_static_recycle.clear();
+    g_static_recycle_bytes = 0;
+    for (TexGpu* g : left) { g->static_indexed = false; g->static_recycled = false; g->refs = 1; tex_destroy(g); }
+    g_tex_shutting_down = false;
     for (auto& kv : g_sh.samplers)
         for (auto& e : kv.second) { vkDestroySampler(vkdev(), e.second, nullptr); vk_gauge_samplers().sub(1); }
     g_sh.samplers.clear();
