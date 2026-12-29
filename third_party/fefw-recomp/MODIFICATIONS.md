@@ -1,5 +1,7 @@
 # Modifications to fefw-recomp
 
+2026-12-29 — Expanded VAMM write-watch regression coverage in `runtime/tests/test_write_watch.cpp` with `vamm_partial_unmap_remap_preserves_neighbors_and_tracks_forgot` and `vamm_concurrent_writer_and_capture_poll_no_missed_final_writes` (partial granule unmap/remap, cross-region isolation, `capture_stats`, and concurrent `capture_poll`).
+
 2026-12-29 — Added overlapping VAMM write-watch regression test (`vamm_overlapping_regions_gap_poll_does_not_steal_writes`) in `runtime/tests/test_write_watch.cpp` covering simultaneously live regions across an unarmed gap, both poll orders, and unmap/remap cycles.
 
 2026-12-26 — Added an optional visibility predicate for Gameplay toggles and their child controls in play_types.h and play_ui.cpp. Updated the generated configuration reference.

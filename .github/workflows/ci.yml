@@ -3,17 +3,59 @@ name: repository checks
 on:
   push:
   pull_request:
+  schedule:
+    # Weekly clean build (no caches) so stale caches cannot mask missing dependencies.
+    - cron: '0 3 * * 1'
   workflow_dispatch:
+    inputs:
+      no_cache:
+        description: 'Skip dependency and build caches for a clean run'
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   launcher-tests:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Select launcher build from the full event range
+        id: changes
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          $run = 'true'
+          $reason = 'manual/scheduled run or unavailable baseline'
+          $base = $env:BASE_SHA
+          if ($env:GITHUB_EVENT_NAME -notin @('workflow_dispatch', 'schedule') -and
+              $base -match '^[0-9a-f]{40}$' -and $base -ne ('0' * 40)) {
+            $inputs = @('launcher/', '.github/workflows/ci.yml')
+            git -C $env:GITHUB_WORKSPACE diff --quiet --no-renames $base HEAD -- @inputs
+            switch ($LASTEXITCODE) {
+              0 { $run = 'false'; $reason = 'no launcher inputs changed' }
+              1 { $reason = 'launcher inputs changed' }
+              default { $reason = 'full diff unavailable, building conservatively' }
+            }
+          }
+          Write-Host "Launcher build requested = $run ($reason)"
+          "run=$run" >> $env:GITHUB_OUTPUT
+          "Launcher build requested = $run ($reason)" >> $env:GITHUB_STEP_SUMMARY
+          exit 0
+
       - uses: actions/setup-node@v4
+        if: steps.changes.outputs.run == 'true'
         with:
           node-version: 22
+
       - name: Cache launcher Cargo registry and build artifacts
+        if: steps.changes.outputs.run == 'true' && github.event_name != 'schedule' && inputs.no_cache != true
         uses: actions/cache@v4
         with:
           path: |
@@ -24,14 +66,39 @@ jobs:
           key: launcher-cargo-${{ runner.os }}-${{ hashFiles('launcher/src-tauri/Cargo.lock', 'launcher/src-tauri/Cargo.toml') }}
           restore-keys: |
             launcher-cargo-${{ runner.os }}-
+
       - name: Build the frontend and test Play, reports and mod order
+        if: steps.changes.outputs.run == 'true'
+        shell: pwsh
         working-directory: launcher
         run: |
-          npm ci --ignore-scripts
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm run build
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path "$PWD/src-tauri/Cargo.toml"
+          $logDir = Join-Path $env:GITHUB_WORKSPACE 'build/ci/logs'
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+          $log = Join-Path $logDir 'launcher-tests.log'
+          $ErrorActionPreference = 'Continue'
+          npm ci --ignore-scripts 2>&1 | Tee-Object -FilePath $log
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0) { exit $rc }
+          npm run build 2>&1 | Tee-Object -FilePath $log -Append
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0) { exit $rc }
+          cargo test --locked --manifest-path "$PWD/src-tauri/Cargo.toml" 2>&1 | Tee-Object -FilePath $log -Append
+          $rc = $LASTEXITCODE
+          $summary = Select-String -Path $log -Pattern '^test result:' | ForEach-Object { $_.Line }
+          if ($summary) {
+            "### Launcher Cargo Tests" >> $env:GITHUB_STEP_SUMMARY
+            ($summary | ForEach-Object { "- ``$_``" }) >> $env:GITHUB_STEP_SUMMARY
+          }
+          exit $rc
+
+      - name: Upload launcher failure logs
+        if: failure() && steps.changes.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-tests-failure-logs
+          path: build/ci/logs/launcher-tests.log
+          if-no-files-found: ignore
+          retention-days: 14
 
   tree-hygiene:
     runs-on: ubuntu-latest
@@ -135,11 +202,11 @@ jobs:
           fi
           echo "ok: no game files"
 
-  # Compiles the C++ runtime, pure-CPU nxrt_tests, and xc2_rt.dll with no game data: tree-hygiene cannot tell whether
-  # a commit or PR breaks C++ compilation or runtime unit tests. Not a required check so a failure never blocks merges
-  # while still catching regressions early. Reverts cleanly by removing this job.
+  # Compiles the C++ runtime, pure-CPU nxrt_tests, pure-CPU nxrt_gfx_tests whitelist, and xc2_rt.dll with no game data:
+  # tree-hygiene cannot tell whether a commit or PR breaks C++ compilation or runtime unit tests. Not a required check so
+  # a failure never blocks merges while still catching regressions early. Reverts cleanly by removing this job.
   cpp-build:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
@@ -157,9 +224,9 @@ jobs:
           # A shallow checkout can lack the previous tip after a multi-commit push.
           # Never substitute HEAD^ for that tip. Only a successful, empty diff may skip.
           $run = 'true'
-          $reason = 'manual run or unavailable baseline'
+          $reason = 'manual/scheduled run or unavailable baseline'
           $base = $env:BASE_SHA
-          if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -and
+          if ($env:GITHUB_EVENT_NAME -notin @('workflow_dispatch', 'schedule') -and
               $base -match '^[0-9a-f]{40}$' -and $base -ne ('0' * 40)) {
             $inputs = @('third_party/', 'xc2/', 'crates/ontos/', 'tools/build/',
                         'tools/ci/', '.github/workflows/ci.yml', '.gitmodules', '.gitattributes')
@@ -181,21 +248,36 @@ jobs:
         with:
           arch: x64
 
+      - name: Compute dependency cache keys
+        id: cache-keys
+        if: steps.changes.outputs.run == 'true'
+        shell: pwsh
+        run: |
+          $vcpkgRev = 'unknown'
+          if ($env:VCPKG_INSTALLATION_ROOT -and (Test-Path $env:VCPKG_INSTALLATION_ROOT)) {
+            $rev = git -C $env:VCPKG_INSTALLATION_ROOT rev-parse --short=12 HEAD 2>$null
+            if ($LASTEXITCODE -eq 0 -and $rev) { $vcpkgRev = $rev.Trim() }
+          }
+          $msvcVer = if ($env:VCToolsVersion) { $env:VCToolsVersion.Trim() } else { 'unknown' }
+          $vcpkgKey = "vcpkg-$($env:RUNNER_OS)-x64-static-vpx-vorbis-$vcpkgRev-$msvcVer"
+          Write-Host "vcpkg_key=$vcpkgKey"
+          "vcpkg_key=$vcpkgKey" >> $env:GITHUB_OUTPUT
+
       # Vulkan headers and volk are fetched by cmake itself (cmake/gfx_deps.cmake), so no Vulkan SDK is needed here. The
       # only external dependency is the vcpkg triplet the media layer links against: libvpx and libvorbis (which pulls ogg).
       - name: Cache the vcpkg ports
-        if: steps.changes.outputs.run == 'true'
+        if: steps.changes.outputs.run == 'true' && github.event_name != 'schedule' && inputs.no_cache != true
         uses: actions/cache@v4
         with:
           path: C:\vcpkg\installed
-          key: vcpkg-x64-windows-static-vpx-vorbis-v1
+          key: ${{ steps.cache-keys.outputs.vcpkg_key }}
 
       - name: Cache FetchContent sources
-        if: steps.changes.outputs.run == 'true'
+        if: steps.changes.outputs.run == 'true' && github.event_name != 'schedule' && inputs.no_cache != true
         uses: actions/cache@v4
         with:
           path: third_party/fefw-recomp/build/runtime-gfx/_deps
-          key: fetchcontent-runtime-gfx-v1
+          key: fetchcontent-runtime-gfx-${{ runner.os }}-${{ hashFiles('third_party/fefw-recomp/runtime/cmake/gfx_deps.cmake') }}
 
       - name: Install the vcpkg ports
         if: steps.changes.outputs.run == 'true'
@@ -216,11 +298,11 @@ jobs:
             "-DNXRT_LIBVPX_ROOT=C:/vcpkg/installed/x64-windows-static"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build runtime and nxrt_tests
+      - name: Build runtime, nxrt_tests, and nxrt_gfx_tests
         if: steps.changes.outputs.run == 'true'
         shell: pwsh
         run: |
-          cmake --build "$env:GITHUB_WORKSPACE/build/ci" --target nxrt_tests
+          cmake --build "$env:GITHUB_WORKSPACE/build/ci" --target nxrt_tests nxrt_gfx_tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run pure-CPU runtime unit tests (nxrt_tests)
@@ -229,13 +311,70 @@ jobs:
         run: |
           # Service fixtures assume en-US. Pin only the player fallback so explicit
           # [system] language overrides still exercise the title's language mask.
+          $logDir = Join-Path $env:GITHUB_WORKSPACE 'build/ci/logs'
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+          $log = Join-Path $logDir 'nxrt_tests.log'
           $env:NXRT_PLAY_CONTROLS = "$env:GITHUB_WORKSPACE/build/ci/test-controls.ini"
           Set-Content -LiteralPath $env:NXRT_PLAY_CONTROLS -Encoding ascii -Value "[tweaks]`nlanguage = en-US"
-          & "$env:GITHUB_WORKSPACE/build/ci/nxrt_tests.exe"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ErrorActionPreference = 'Continue'
+          & "$env:GITHUB_WORKSPACE/build/ci/nxrt_tests.exe" 2>&1 | Tee-Object -FilePath $log
+          $rc = $LASTEXITCODE
+          $summaryLine = (Select-String -Path $log -Pattern '^SUMMARY' | Select-Object -Last 1).Line
+          $fails = Select-String -Path $log -Pattern '^\[ FAIL \]' | ForEach-Object { $_.Line }
+          "### Runtime CPU Tests (``nxrt_tests``)" >> $env:GITHUB_STEP_SUMMARY
+          if ($summaryLine) { "- ``$summaryLine``" >> $env:GITHUB_STEP_SUMMARY }
+          if ($fails) {
+            "- Failed cases:" >> $env:GITHUB_STEP_SUMMARY
+            ($fails | Select-Object -First 20 | ForEach-Object { "  - ``$_``" }) >> $env:GITHUB_STEP_SUMMARY
+          }
+          exit $rc
+
+      - name: Run pure-CPU graphics unit tests (nxrt_gfx_tests whitelist)
+        if: steps.changes.outputs.run == 'true'
+        shell: pwsh
+        run: |
+          $logDir = Join-Path $env:GITHUB_WORKSPACE 'build/ci/logs'
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+          $log = Join-Path $logDir 'nxrt_gfx_tests.log'
+          $env:NXRT_GFX_HIDDEN = '1'
+          $env:NXRT_PLAY_CONTROLS = "$env:GITHUB_WORKSPACE/build/ci/test-controls.ini"
+          $gfxExe = "$env:GITHUB_WORKSPACE/build/ci/nxrt_gfx_tests.exe"
+          $groups = @(
+            'gfx_fps_stats', 'fsr1_consts', 'gfx_nvn', 'hdr_math', 'hdr_tonemap_patch',
+            'gfx_nvn_abi', 'gfx_nvn_bind_plan', 'gfx_nvn_blend_color', 'gfx_nvn_builders',
+            'gfx_nvn_cmd_state', 'gfx_nvn_cmd_work', 'gfx_nvn_depth_poly_ms',
+            'gfx_nvn_device_info', 'gfx_nvn_enums', 'gfx_nvn_format',
+            'gfx_nvn_mirror_cap', 'gfx_nvn_program', 'gfx_nvn_sampler',
+            'gfx_nvn_spirv_patch', 'gfx_nvn_tess_gen', 'gfx_nvn_tex_patch',
+            'gfx_nvn_texture_builder', 'gfx_nvn_vertex',
+            'play_fastboot', 'play_hints', 'play_orient', 'gfx_guard', 'world_tuning'
+          )
+          $ErrorActionPreference = 'Continue'
+          $passedTotal = 0; $failedTotal = 0; $skippedTotal = 0
+          $failedGroups = @()
+          foreach ($g in $groups) {
+            "=== GROUP $g ===" | Tee-Object -FilePath $log -Append
+            $out = & $gfxExe $g 2>&1
+            $rc = $LASTEXITCODE
+            $out | Tee-Object -FilePath $log -Append
+            $sum = ($out | Where-Object { $_ -match '^SUMMARY ' } | Select-Object -Last 1)
+            if ($sum -match '(\d+) passed, (\d+) failed, (\d+) skipped') {
+              $passedTotal += [int]$matches[1]
+              $failedTotal += [int]$matches[2]
+              $skippedTotal += [int]$matches[3]
+            }
+            if ($rc -ne 0) { $failedGroups += $g }
+          }
+          "### Graphics Pure-CPU Tests (``nxrt_gfx_tests`` whitelist, $($groups.Count) groups)" >> $env:GITHUB_STEP_SUMMARY
+          "- Total: **$passedTotal passed, $failedTotal failed, $skippedTotal skipped**" >> $env:GITHUB_STEP_SUMMARY
+          if ($failedGroups.Count -gt 0) {
+            "- Failed groups: ``$($failedGroups -join ', ')``" >> $env:GITHUB_STEP_SUMMARY
+            exit 1
+          }
+          exit 0
 
       - name: Cache Ontos Cargo registry and build artifacts
-        if: steps.changes.outputs.run == 'true'
+        if: steps.changes.outputs.run == 'true' && github.event_name != 'schedule' && inputs.no_cache != true
         uses: actions/cache@v4
         with:
           path: |
@@ -275,3 +414,12 @@ jobs:
           $dll = Get-Item "$env:GITHUB_WORKSPACE/build/ci-xc2-rt/xc2_rt.dll" -ErrorAction Stop
           if (!$dll.Length) { throw 'Empty xc2_rt.dll' }
           "Release DLL linked successfully ($($dll.Length) bytes)." >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload native test failure logs
+        if: failure() && steps.changes.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpp-build-failure-logs
+          path: build/ci/logs/
+          if-no-files-found: ignore
+          retention-days: 14

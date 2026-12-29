@@ -311,3 +311,170 @@ NXTEST(vamm_overlapping_regions_gap_poll_does_not_steal_writes) {
     nxrt::svc_memory_reset_for_tests();
     mem::shutdown();
 }
+
+NXTEST(vamm_partial_unmap_remap_preserves_neighbors_and_tracks_forgot) {
+    // Partial unmap/remap across 64 KiB VAMM granules must forget only the unmapped granule,
+    // keep neighbouring granules and adjacent regions reporting dirty writes, and resume cleanly after remap.
+    constexpr uint64_t kGran = 65536;
+    constexpr uint64_t kSpan = 4 * kGran;  // 256 KiB = 64 pages
+    const uint64_t addr = mem::kAliasBase + 0x900000ull;
+
+    auto svc_phys = [&](uint32_t num, uint64_t a, uint64_t sz) -> uint64_t {
+        ::Ctx c{};
+        c.x[0] = a;
+        c.x[1] = sz;
+        nxrt::svc_dispatch(&c, num);
+        return c.x[0];
+    };
+
+    mem::shutdown();
+    REQUIRE(mem::init());
+    nxrt::svc_init();
+    nxrt::kernel::handles_reset();
+    nxrt::svc_memory_reset_for_tests();
+
+    REQUIRE(svc_phys(0x2Cu, addr, kSpan) == 0ull);  // MapPhysicalMemory
+    ww::set_capture_owns_vamm(true);
+
+    ww::Region* full = ww::region_create(addr, kSpan);
+    ww::Region* right = ww::region_create(addr + 2 * kGran, 2 * kGran);
+    REQUIRE(full != nullptr);
+    REQUIRE(right != nullptr);
+    REQUIRE(ww::region_is_vamm(full));
+    REQUIRE(ww::region_is_vamm(right));
+
+    // Arm pages across granules 0, 1 in `full` and granules 2, 3 in `right`.
+    REQUIRE(ww::arm(full, 0, 4));
+    REQUIRE(ww::arm(full, 16, 4));
+    REQUIRE(ww::arm(right, 0, 4));   // granule 2
+    REQUIRE(ww::arm(right, 16, 4));  // granule 3
+
+    uint64_t forgot = 0, poll_fail = 0;
+    ww::capture_stats(&forgot, &poll_fail);  // reset counters
+
+    // Unmap only granule 1 (pages 16..31 of `full`).
+    REQUIRE(svc_phys(0x2Du, addr + kGran, kGran) == 0ull);  // UnmapPhysicalMemory
+    ww::capture_stats(&forgot, &poll_fail);
+    CHECK(forgot >= 4ull);
+    CHECK(!ww::page_valid(full, 16));
+    CHECK(ww::all_valid(full, 0, 4));
+    CHECK(ww::all_valid(right, 0, 4));
+    CHECK(ww::all_valid(right, 16, 4));
+
+    // Neighbouring granules in both regions must still report dirty writes cleanly.
+    *reinterpret_cast<volatile uint32_t*>(addr + 1 * kPg) = 0x1111u;
+    *reinterpret_cast<volatile uint32_t*>(addr + 2 * kGran + 2 * kPg) = 0x2222u;
+    *reinterpret_cast<volatile uint32_t*>(addr + 3 * kGran + 3 * kPg) = 0x3333u;
+    std::vector<uint64_t> xf, xr;
+    ww::capture_poll(full, xf);
+    ww::capture_poll(right, xr);
+    std::sort(xf.begin(), xf.end());
+    std::sort(xr.begin(), xr.end());
+    CHECK_EQ(xf.size(), 1u);
+    if (xf.size() == 1u) CHECK_EQ(xf[0], 1ull);
+    CHECK_EQ(xr.size(), 2u);
+    if (xr.size() == 2u) {
+        CHECK_EQ(xr[0], 2ull);
+        CHECK_EQ(xr[1], 19ull);
+    }
+
+    // Remap granule 1, re-arm it, and confirm writes are tracked again without disturbing neighbours.
+    REQUIRE(svc_phys(0x2Cu, addr + kGran, kGran) == 0ull);
+    REQUIRE(ww::arm(full, 16, 4));
+    *reinterpret_cast<volatile uint32_t*>(addr + kGran + 2 * kPg) = 0x4444u;
+    xf.clear();
+    xr.clear();
+    ww::capture_poll(full, xf);
+    ww::capture_poll(right, xr);
+    CHECK_EQ(xf.size(), 1u);
+    if (xf.size() == 1u) CHECK_EQ(xf[0], 18ull);
+    CHECK(xr.empty());
+
+    ww::region_destroy(right);
+    ww::region_destroy(full);
+    ww::set_capture_owns_vamm(false);
+    REQUIRE(svc_phys(0x2Du, addr, kSpan) == 0ull);
+    nxrt::svc_memory_reset_for_tests();
+    mem::shutdown();
+}
+
+NXTEST(vamm_concurrent_writer_and_capture_poll_no_missed_final_writes) {
+    // Concurrent CPU writes across multiple 64 KiB VAMM granules while capture_poll runs repeatedly.
+    constexpr uint64_t kGran = 65536;
+    constexpr uint64_t kSpan = 4 * kGran;  // 64 pages
+    constexpr uint64_t kTotalPages = kSpan / kPg;
+    const uint64_t addr = mem::kAliasBase + 0xA00000ull;
+
+    auto svc_phys = [&](uint32_t num, uint64_t a, uint64_t sz) -> uint64_t {
+        ::Ctx c{};
+        c.x[0] = a;
+        c.x[1] = sz;
+        nxrt::svc_dispatch(&c, num);
+        return c.x[0];
+    };
+
+    mem::shutdown();
+    REQUIRE(mem::init());
+    nxrt::svc_init();
+    nxrt::kernel::handles_reset();
+    nxrt::svc_memory_reset_for_tests();
+
+    REQUIRE(svc_phys(0x2Cu, addr, kSpan) == 0ull);
+    ww::set_capture_owns_vamm(true);
+
+    ww::Region* r = ww::region_create(addr, kSpan);
+    REQUIRE(r != nullptr);
+    REQUIRE(ww::arm(r, 0, kTotalPages));
+
+    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> writer_iters{0};
+    std::thread writer([&] {
+        uint32_t v = 1;
+        while (!stop.load(std::memory_order_relaxed)) {
+            for (uint64_t p = 0; p < kTotalPages; ++p)
+                *reinterpret_cast<volatile uint32_t*>(addr + p * kPg + ((v + p) % 1024) * 4) = v;
+            ++v;
+            writer_iters.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+
+    uint64_t total_reported = 0;
+    bool out_of_range = false;
+    std::vector<uint64_t> batch;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 200 || (writer_iters.load(std::memory_order_relaxed) < 20 &&
+                                std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3)); ++i) {
+        batch.clear();
+        ww::capture_poll(r, batch);
+        for (uint64_t pg : batch) {
+            if (pg >= kTotalPages) out_of_range = true;
+        }
+        total_reported += batch.size();
+    }
+    stop.store(true, std::memory_order_relaxed);
+    writer.join();
+
+    CHECK(!out_of_range);
+    CHECK(writer_iters.load() > 0);
+    CHECK(total_reported > 0);
+
+    // Drain any in-flight dirty bits, then write every even page and verify zero misses.
+    batch.clear();
+    ww::capture_poll(r, batch);
+    for (uint64_t p = 0; p < kTotalPages; p += 2)
+        *reinterpret_cast<volatile uint32_t*>(addr + p * kPg) = 0xCAFE0000u + static_cast<uint32_t>(p);
+    batch.clear();
+    ww::capture_poll(r, batch);
+    std::sort(batch.begin(), batch.end());
+    batch.erase(std::unique(batch.begin(), batch.end()), batch.end());
+    CHECK_EQ(batch.size(), kTotalPages / 2);
+    for (size_t i = 0; i < batch.size() && i < kTotalPages / 2; ++i)
+        CHECK_EQ(batch[i], static_cast<uint64_t>(i * 2));
+    CHECK(ww::all_valid(r, 0, kTotalPages));
+
+    ww::region_destroy(r);
+    ww::set_capture_owns_vamm(false);
+    REQUIRE(svc_phys(0x2Du, addr, kSpan) == 0ull);
+    nxrt::svc_memory_reset_for_tests();
+    mem::shutdown();
+}
