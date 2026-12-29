@@ -329,6 +329,7 @@ void revert_to_saved(UiHost& host, Page& p) {
     p.edit = host.settings();
     p.edit.fps = host.settings().fps;
     extras::set_picture_live(p.edit.extras.picture);
+    preview_live_ui_scale(p.edit.game3d.ui_scale);
     refresh_out_text(p);
     p.dirty = false;
     set_notice(p, tr("已放弃未保存的修改", "Changes discarded"), false);
@@ -339,6 +340,7 @@ void load_factory(UiHost& host, Page& p) {
     p.edit = host.factory();
     p.edit.fps = host.settings().fps;
     extras::set_picture_live(p.edit.extras.picture);
+    preview_live_ui_scale(p.edit.game3d.ui_scale);
     refresh_out_text(p);
     mark(p);
     set_notice(p, tr("已载入默认配置，点击「应用并保存」生效", "Factory defaults loaded; click Apply & Save"), false);
@@ -968,6 +970,19 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
                         "When the display or window is wider or taller than 16:9 (e.g. 21:9, 32:9 or 16:10), 3D scenes fill the active aspect ratio while 2D UI, HUD, menus and CG movies stay centered at 16:9 with black bars. Off forces 16:9. Applies live under fixed upscaler tiers.",
                         &uwi, kUwZh, kUwEn, 2, !uw_live, uw_live)) {
             p.edit.game3d.ultrawide = (uwi == 1) ? "off" : "auto";
+            mark(p);
+        }
+    }
+
+    {
+        int pct = std::clamp(static_cast<int>(std::llround(p.edit.game3d.ui_scale * 100.0)), 50, 125);
+        const bool ui_live = has_live_ui_scale_callback();
+        if (card_slider_i("hud_scale", "HUD 缩放", "HUD scale",
+                          "按角点等比缩放地图、时钟/地名与左下/右下按键提示（50%–125%，默认 100%），不影响菜单、过场与战斗演出。调整后实时预览，点「应用并保存」写入配置。",
+                          "Scales corner HUD groups (minimap, clock/area, ZL/ZR hints) between 50% and 125% (default 100%) without affecting menus, cutscenes, or battle cinematics. Previews live; click Apply to save.",
+                          &pct, 50, 125, 5, "%d%%", !ui_live, ui_live)) {
+            p.edit.game3d.ui_scale = static_cast<double>(pct) / 100.0;
+            preview_live_ui_scale(p.edit.game3d.ui_scale);
             mark(p);
         }
     }

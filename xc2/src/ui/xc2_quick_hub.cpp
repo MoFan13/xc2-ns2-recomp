@@ -305,10 +305,11 @@ void draw_quick_hub(const nxrt::gfx::CanvasBuildCtx& c) {
     const bool expanded = s.hub_expanded.load(std::memory_order_relaxed);
     const logic::HubLayout L = logic::compute_hub_layout(to_logic_rect(c.safe_rect), sc, open_t, expanded);
 
-    // Subtle dark scrim inside safe_rect.
+    // Subtle full-screen dark scrim (covers full output_rect on ultrawide, with no 16:9 border box).
     {
         nxrt::gfx::SdfDrawParams scrim{};
-        scrim.x = c.safe_rect.x; scrim.y = c.safe_rect.y; scrim.w = c.safe_rect.w; scrim.h = c.safe_rect.h;
+        scrim.x = c.output_rect.x; scrim.y = c.output_rect.y; scrim.w = c.output_rect.w; scrim.h = c.output_rect.h;
+        scrim.bevel_px = 0.f; scrim.border_px = 0.f; scrim.glow_softness_px = 0.f;
         scrim.alpha = open_t * 0.48f;
         scrim.fill_rgba0 = 0x020710D8u; scrim.fill_rgba1 = 0x020710D8u;
         scrim.mode = nxrt::gfx::SdfMode::RoundBox;

@@ -372,6 +372,7 @@ void nvnQueuePresentTexture(NVNqueue* queue, NVNwindow* window, int index) {
     if (index < 4) w->present_serial[index].store(be::gpu::last_serial());
     // A movie's pictures are handed over here, on the presenting guest thread, so the player's events are signalled from guest code
     // as the console does (media::movie_tick_guest).
+    if (record_hooks) record_hooks->present();
     media::movie_tick_guest(abi::current_ctx());
     be::gpu::present(w, index);
     const auto t1 = GuestNvnProf::clk::now();

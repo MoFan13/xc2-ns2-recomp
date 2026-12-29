@@ -86,6 +86,7 @@ struct Xc2PgoFlushArm {
 #include "ui/xc2_guide.h"
 #include "diag/xc2_probes.h"
 #include "display/xc2_native_res.h"
+#include "display/xc2_ultrawide_ui.h"
 #include "env/xc2_world_env_debug.h"
 #include "fps/xc2_frame_rate.h"
 #include "gfx/xc2_manual_exposure.h"
@@ -437,6 +438,7 @@ int main(int argc, char **argv) {
             nxrt::play::set_picker(xc2::nav::make_picker_callbacks());
             nxrt::play::set_live_resolution_query(xc2::display::live_res_query);
             nxrt::play::set_live_resolution_callback(xc2::display::live_res_apply);
+            nxrt::play::set_live_ui_scale_callback(xc2::display::set_ui_scale_live);
         }
     }
     // Input: the hid service reads this source every 5 ms. It is live (keyboard + first gamepad, see LiveInput)

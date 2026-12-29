@@ -9,6 +9,7 @@
 // copied by value (raw bytes of the guest object), because the game reuses its structs right after the call. Memory
 // addresses (NVNbufferAddress) are stored as given; the replay resolves them against the pool registry at submit time.
 #pragma once
+#include "nxrt/nvn_record_hooks.h"
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -45,7 +46,8 @@ const char* op_name(Op op);
 // ---- payloads (all trivially copyable) ---------------------------------------------------------------------------------------
 struct P_BindProgram { Program* program; uint32_t stages; uint32_t pad; };                  // stages: NVN shader stage bits
 enum BufferKind : uint32_t { kBufVertex = 0, kBufUniform = 1, kBufStorage = 2, kBufXfb = 3 };
-struct P_BindBuffers { uint32_t kind, stage, first, count; };                                 // blob: NVNbufferRange[count]
+struct P_BindBuffers { uint32_t kind, stage, first, count; };
+struct P_UiBind { P_BindBuffers binding; UiTransform ui; };                                 // blob: NVNbufferRange[count]
 struct P_BindTextures { uint32_t stage, first, count, pad; };                                 // blob: u64 handles[count]
 struct P_BindVertexAttribs { uint32_t count, pad; };                                           // blob: u32 raw NVNvertexAttribState[count]
 struct P_BindVertexStreams { uint32_t count, pad; };                                           // blob: 8-byte raw NVNvertexStreamState[count]
@@ -155,6 +157,7 @@ class CmdList : public Obj {
 public:
     static constexpr Kind kKind = Kind::CmdList;
     CmdList() : Obj(kKind) {}
+    RecordState record_state{};
     CmdBytes bytes;
     std::vector<Ref<Obj>> held;           // objects the payloads point to
     uint64_t handle = 0;                  // NVNcommandHandle (0 until EndRecording)

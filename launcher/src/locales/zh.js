@@ -393,6 +393,8 @@ export const zh = {
     'settings.ultrawide.hint': '当输出或启动窗口比例不是 16:9（如 21:9、24:10、32:9 超宽屏或 16:10 屏幕）时，3D 场景按实际视野比例铺满，2D 界面、HUD、菜单与 CG 影片保持居中 16:9 并在两侧或上下留黑边。关闭则锁定 16:9。',
     'settings.ultrawide.auto': '自动',
     'settings.ultrawide.off': '关闭',
+    'settings.uiScale.label': 'HUD 缩放',
+    'settings.uiScale.hint': '按角点等比缩放小地图、时钟/地名与左下/右下按键提示（50%–125%，默认 100%），不影响菜单、过场与战斗演出。与游戏内 F1「显示」页同步并支持游戏内实时调节。',
     'settings.renderRatio.label': '渲染比例',
     'settings.renderRatio.hint': '每边 3D 渲染尺寸占输出画面的比例，其余部分由放大器补齐。nxrt.ini 里写死的分辨率优先。',
     'settings.renderRatio.game': '游戏原生（50%）',

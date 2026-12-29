@@ -9,6 +9,7 @@
 
 #include "display/xc2_native_res.h"
 #include "camera/xc2_freecam.h"
+#include "display/xc2_ultrawide_ui.h"
 
 #include <algorithm>
 #include <atomic>
@@ -424,6 +425,8 @@ static void xc2_tick_live_res_on_guest() {
 
 void arm_301(uint64_t main_base) {
     const RenderIntent ri = resolve_render_intent();
+    if (!operation_mode_is_handheld())
+        arm_ultrawide_ui(main_base, ri.ultrawide ? ri.uw_base_w : ri.w, ri.ultrawide ? ri.uw_base_h : ri.h);
     g_xc2_live_res.main_base = main_base;
     g_xc2_live_res.armed = true;
     g_xc2_live_res.explicit_native_res_at_boot = (nxrt::config_get_int("xc2", "native_res", 0) > 0);

@@ -396,6 +396,8 @@ export const en = {
     'settings.ultrawide.hint': 'When the output or window at start is not 16:9 (e.g. 21:9, 24:10, 32:9 ultrawide or 16:10), 3D scenes fill the active aspect ratio while 2D UI, HUD, menus and CG movies stay centered at 16:9 with black bars. Off locks rendering to 16:9.',
     'settings.ultrawide.auto': 'Auto',
     'settings.ultrawide.off': 'Off',
+    'settings.uiScale.label': 'HUD scale',
+    'settings.uiScale.hint': 'Scales corner HUD groups (minimap, clock/area, ZL/ZR hints) between 50% and 125% (default 100%) without affecting menus, cutscenes, or battle cinematics. Syncs with in-game F1 Display and supports live adjustment.',
     'settings.renderRatio.label': 'Render scale',
     'settings.renderRatio.hint': '3D render size per side, as a share of the output. The upscaler fills in the rest. A resolution pinned in nxrt.ini wins.',
     'settings.renderRatio.game': "Game's own (50%)",
