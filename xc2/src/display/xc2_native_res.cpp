@@ -425,8 +425,8 @@ static void xc2_tick_live_res_on_guest() {
 
 void arm_301(uint64_t main_base) {
     const RenderIntent ri = resolve_render_intent();
-    if (ri.ultrawide && ri.uw_base_w > 1.85 * ri.uw_base_h)
-        arm_ultrawide_ui(main_base, ri.uw_base_w, ri.uw_base_h);
+    if (!operation_mode_is_handheld())
+        arm_ultrawide_ui(main_base, ri.ultrawide ? ri.uw_base_w : ri.w, ri.ultrawide ? ri.uw_base_h : ri.h);
     g_xc2_live_res.main_base = main_base;
     g_xc2_live_res.armed = true;
     g_xc2_live_res.explicit_native_res_at_boot = (nxrt::config_get_int("xc2", "native_res", 0) > 0);

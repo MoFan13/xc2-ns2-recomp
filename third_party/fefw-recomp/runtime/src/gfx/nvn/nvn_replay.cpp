@@ -3276,7 +3276,7 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set, PushSet0* out_push
                         constexpr VkDeviceSize kBlockSlack = 64;
                         const VkDeviceSize want = std::min<VkDeviceSize>((bind.size ? bind.size : 65536) + kBlockSlack, 65536);
                         const ReplayUboBind rbind{bind.addr, bind.size};
-                        const bool fit = d.nvn_stage == kVertex && idx == 0 && S.vertex_ui.scale != 1.0f;
+                        const bool fit = d.nvn_stage == kVertex && idx == 0 && S.vertex_ui.active();
                         const bool bound_tsr = tsr && replay_tsr_try_bind_ubo(d, idx, rbind, br, want, align, ufs, &bi);
                         if (bound_tsr) {
                             // already bound from the cached jittered upload copy
@@ -3286,14 +3286,8 @@ VkDescriptorSet build_set(const ProgLayout& pl, uint32_t set, PushSet0* out_push
                             UploadAlloc u = F->upload(n, std::max<VkDeviceSize>(align, 256));
                             if (u) {
                                 std::memcpy(u.ptr, host_ptr(bind.addr), n);
-                                if (fit && n >= 16) {
-                                    float row[4];
-                                    std::memcpy(row, u.ptr, sizeof row);
-                                    row[0] *= S.vertex_ui.scale;
-                                    row[1] *= S.vertex_ui.scale;
-                                    row[3] = row[3] * S.vertex_ui.scale + S.vertex_ui.shift;
-                                    std::memcpy(u.ptr, row, sizeof row);
-                                }
+                                if (fit && n >= 16)
+                                    patch_ui_ubo(u.ptr, static_cast<size_t>(n), static_cast<size_t>(bind.size), S.vertex_ui);
                                 if (tsr && n >= 272) replay_tsr_jitter_block(reinterpret_cast<uint32_t*>(u.ptr), static_cast<size_t>(n / 4));   // temporal upscaling
                                 const uint32_t mask = ufs != 1.0f ? nxrt::gfx::tuning().ufs_mask.load(std::memory_order_relaxed) : 0u;
                                 for (uint32_t i = 0; i < 32; ++i) {
