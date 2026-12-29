@@ -26,8 +26,8 @@ use xc3_model::{
 };
 
 use crate::{
-    MorphDelta, OntosAsset, OntosPixelFormat, OntosSubmesh, OntosTexUsage, OntosVertex, OwnedBone,
-    OwnedMaterial, OwnedMorphController, OwnedTexture,
+    ExtMeshVisRule, MorphDelta, OntosAsset, OntosPixelFormat, OntosSubmesh, OntosTexUsage,
+    OntosVertex, OwnedBone, OwnedMaterial, OwnedMorphController, OwnedTexture,
 };
 
 fn strip_shape_suffix(raw: &str) -> &str {
@@ -1046,9 +1046,66 @@ pub fn load_xc2_memory(
     // (hides deko_aza, hoho_red, EX_eye/phong37, EX_Tear, EX_houtai, cc_zohar, max_mode, Morag hat/bun),
     // hides Corvin's expanded Special wing form (`mant_wide`) when normal `mant_scarf` is present,
     // and keeps only the canonical `moji_ki`/`moji_ki1` kanji on multi-symbol Monado models.
+    // Also parses `model_unk1.items2` (kind == 0) dynamic visibility bindings (e.g. Dagas bl300801
+    // `chair_mesh` / `mant_close` / `mant_open`, Vasara flags, Sheba teacup, KOS-MOS shell) into
+    // `ext_mesh_vis_rules` + per-submesh `vis_group` indices evaluated per frame via `ontos_eval_visibility`.
+    let mut ext_mesh_vis_rules: Vec<ExtMeshVisRule> = Vec::new();
+    let mut mesh_vis_groups: Vec<Vec<u8>> = Vec::new();
     let hidden_meshes: Vec<Vec<bool>> = match &mxmd.inner {
         MxmdInner::V112(v112) => {
             let exts = &v112.models.ext_meshes;
+            let mut ext_to_group: Vec<u8> = vec![0u8; exts.len()];
+            if let Some(u1) = &v112.models.model_unk1 {
+                let mut track_to_group: HashMap<usize, u8> = HashMap::new();
+                for it in &u1.items2 {
+                    if it.unk1 != 0 {
+                        continue; // kind 1 = VolumeFade (0=visible, 1=faded); kind 0 = visibility (1=visible, 0=hidden)
+                    }
+                    let track_idx = it.unk2 as usize;
+                    let ext_idx = it.unk3 as usize;
+                    if ext_idx >= exts.len() || track_idx >= u1.items1.len() {
+                        continue;
+                    }
+                    let group = if let Some(&g) = track_to_group.get(&track_idx) {
+                        g
+                    } else if ext_mesh_vis_rules.len() < 64 {
+                        let tname = &u1.items1[track_idx].name;
+                        let def_val = u1.items3.get(track_idx).copied().unwrap_or(1.0);
+                        let slot = extra_track_names
+                            .iter()
+                            .position(|s| s.eq_ignore_ascii_case(tname));
+                        ext_mesh_vis_rules.push(ExtMeshVisRule {
+                            default_visible: def_val > 0.5,
+                            extra_track_slot: slot,
+                        });
+                        let g = ext_mesh_vis_rules.len() as u8;
+                        track_to_group.insert(track_idx, g);
+                        g
+                    } else {
+                        0
+                    };
+                    if group > 0 {
+                        ext_to_group[ext_idx] = group;
+                    }
+                }
+            }
+            mesh_vis_groups = v112
+                .models
+                .models
+                .iter()
+                .map(|m| {
+                    m.meshes
+                        .iter()
+                        .map(|rm| {
+                            if (rm.flags1 & 0x100) == 0 {
+                                0u8
+                            } else {
+                                ext_to_group.get(rm.ext_mesh_index as usize).copied().unwrap_or(0)
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
             let has_mant_scarf = exts
                 .iter()
                 .any(|e| e.name1.eq_ignore_ascii_case("mant_scarf"));
@@ -1304,6 +1361,12 @@ pub fn load_xc2_memory(
                 }
             }
 
+            let vis_group = mesh_vis_groups
+                .get(model_i)
+                .and_then(|row| row.get(mesh_i))
+                .copied()
+                .unwrap_or(0);
+
             submeshes.push(OntosSubmesh {
                 vertex_offset,
                 vertex_count: v_count as u32,
@@ -1312,7 +1375,7 @@ pub fn load_xc2_memory(
                 material_index: mesh.material_index as u32,
                 lod_index: mesh.lod_item_index.unwrap_or(0) as u16,
                 is_base_lod: u8::from(is_base_lod),
-                reserved: 0,
+                vis_group,
             });
         }
     }
@@ -1342,6 +1405,7 @@ pub fn load_xc2_memory(
         morph_vert_min,
         morph_vert_max,
         extra_track_slot_to_morph,
+        ext_mesh_vis_rules,
         fc_bone_mask,
         fc_bone_count,
         facial_clips: [None, None, None, None, None],
@@ -1352,4 +1416,97 @@ pub fn load_xc2_memory(
     let primary_anims = asset.animations.clone();
     asset.harvest_facial_clips_from(&primary_anims);
     Ok(asset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn eval_visibility_respects_defaults_and_track_overrides() {
+        let asset = OntosAsset {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            submeshes: Vec::new(),
+            owned_materials: Vec::new(),
+            c_materials: Vec::new(),
+            owned_textures: Vec::new(),
+            c_textures: Vec::new(),
+            owned_bones: Vec::new(),
+            c_bones: Vec::new(),
+            skeleton: None,
+            animations: Vec::new(),
+            clip_names: Vec::new(),
+            morph_controllers: Vec::new(),
+            morph_vert_min: 0,
+            morph_vert_max: 0,
+            extra_track_slot_to_morph: Vec::new(),
+            ext_mesh_vis_rules: vec![
+                ExtMeshVisRule { default_visible: true, extra_track_slot: Some(3) },
+                ExtMeshVisRule { default_visible: false, extra_track_slot: Some(4) },
+                ExtMeshVisRule { default_visible: false, extra_track_slot: Some(0) },
+            ],
+            fc_bone_mask: Vec::new(),
+            fc_bone_count: 0,
+            facial_clips: [None, None, None, None, None],
+            lip_talk_peak_sec: 0.0,
+            bounds_min: [0.0; 3],
+            bounds_max: [0.0; 3],
+        };
+        let mask = asset.eval_visibility(None, 0.0);
+        assert_ne!(mask & (1u64 << 0), 0); // mant_close visible by default
+        assert_eq!(mask & (1u64 << 1), 0); // mant_open hidden by default
+        assert_eq!(mask & (1u64 << 2), 0); // chair hidden by default
+        assert_ne!(mask & (1u64 << 3), 0); // unassigned groups default visible
+    }
+
+    #[test]
+    fn bl300801_visibility_rules_hide_chair_in_combat_and_show_in_unique() {
+        let Ok(dir_str) = std::env::var("XC2_TEST_BL300801_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir_str);
+        let Ok(wimdo) = std::fs::read(dir.join("bl300801.wimdo")) else {
+            return;
+        };
+        let wismt = std::fs::read(dir.join("bl300801.wismt")).ok();
+        let arc = std::fs::read(dir.join("bl300801.arc")).ok();
+        let mot = std::fs::read(dir.join("bl300801.mot")).ok();
+
+        let asset = load_xc2_memory(&wimdo, wismt.as_deref(), arc.as_deref(), mot.as_deref())
+            .expect("load bl300801");
+        // Expect 3 distinct kind=0 visibility groups: mant_close, mant_open, chair
+        assert_eq!(asset.ext_mesh_vis_rules.len(), 3);
+        let chair_group = asset.submeshes[11].vis_group;
+        let mant_close_group = asset.submeshes[12].vis_group;
+        let mant_open_group = asset.submeshes[22].vis_group;
+        assert!(chair_group > 0 && mant_close_group > 0 && mant_open_group > 0);
+        assert_ne!(chair_group, mant_close_group);
+        assert_ne!(mant_close_group, mant_open_group);
+
+        let is_vis = |mask: u64, g: u8| -> bool { ((mask >> (g - 1)) & 1) != 0 };
+
+        // Rest / default pose: mant_close visible, mant_open hidden, chair hidden
+        let rest = asset.eval_visibility(None, 0.0);
+        assert!(is_vis(rest, mant_close_group));
+        assert!(!is_vis(rest, mant_open_group));
+        assert!(!is_vis(rest, chair_group));
+
+        // Combat arts_00_01: mant_open visible, mant_close hidden, chair hidden
+        let arts_ci = asset.animations.iter().position(|a| a.name == "bl300801_10_arts_00_01").unwrap();
+        let arts = asset.eval_visibility(Some(arts_ci), 1.5);
+        assert!(!is_vis(arts, mant_close_group));
+        assert!(is_vis(arts, mant_open_group));
+        assert!(!is_vis(arts, chair_group));
+
+        // uniqueB mid-clip: Dagas sits on throne -> chair visible, mant_close visible, mant_open hidden
+        let ub_ci = asset.animations.iter().position(|a| a.name == "bl300801_uniqueB").unwrap();
+        let ub_start = asset.eval_visibility(Some(ub_ci), 0.0);
+        let ub_mid = asset.eval_visibility(Some(ub_ci), 8.0);
+        assert!(!is_vis(ub_start, chair_group));
+        assert!(is_vis(ub_mid, chair_group));
+        assert!(is_vis(ub_mid, mant_close_group));
+        assert!(!is_vis(ub_mid, mant_open_group));
+    }
 }

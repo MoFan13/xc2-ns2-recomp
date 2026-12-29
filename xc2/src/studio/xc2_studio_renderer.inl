@@ -959,6 +959,7 @@ struct StudioRenderer {
         }
 
         dst.submeshes.assign(info.submeshes, info.submeshes + info.submesh_count);
+        dst.vis_mask = src.vis_mask;
         if (keep_asset) {
             dst.asset = src.asset;
             src.asset = nullptr;
@@ -977,6 +978,8 @@ struct StudioRenderer {
         VkPipeline cur_pipe = VK_NULL_HANDLE;
         for (const auto& sm : p.submeshes) {
             if (!sm.is_base_lod) continue;
+            if (sm.vis_group > 0 && sm.vis_group <= 64 && ((p.vis_mask >> (sm.vis_group - 1)) & 1ull) == 0)
+                continue;
             const uint32_t mi = sm.material_index < p.materials.size() ? sm.material_index : 0u;
             const auto& mm = p.materials[mi];
             if (mm.is_outline) continue;
@@ -1036,6 +1039,8 @@ struct StudioRenderer {
         VkPipeline cur_pipe = VK_NULL_HANDLE;
         for (const auto& sm : p.submeshes) {
             if (!sm.is_base_lod) continue;
+            if (sm.vis_group > 0 && sm.vis_group <= 64 && ((p.vis_mask >> (sm.vis_group - 1)) & 1ull) == 0)
+                continue;
             const uint32_t mi = sm.material_index < p.materials.size() ? sm.material_index : 0u;
             const auto& mm = p.materials[mi];
             if (mm.is_outline || mm.alpha_blend != 0) continue;

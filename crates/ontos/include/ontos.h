@@ -57,7 +57,7 @@ typedef struct OntosSubmesh {
     uint32_t material_index;
     uint16_t lod_index;      /* 0 = highest detail / base LOD */
     uint8_t is_base_lod;     /* 1 if part of base LOD group, 0 otherwise */
-    uint8_t reserved;
+    uint8_t vis_group;       /* 0 = always visible, 1..=64 = dynamic ext_mesh visibility group */
 } OntosSubmesh;
 
 typedef struct OntosMaterial {
@@ -186,6 +186,17 @@ OntosResult ontos_eval_pose(
     float* out_skin_mats_4x4,
     float* out_model_mats_4x4,
     uint32_t max_bones);
+
+/*
+ * Evaluates the dynamic ext_mesh visibility bitmask for `clip_index` at `time_sec`
+ * (pass clip_index = -1 for default/rest visibility from Mxmd model_unk1.items3).
+ * Bit (vis_group - 1) is 1 when that group is visible and 0 when hidden.
+ * Submeshes with vis_group == 0 are always visible.
+ */
+uint64_t ontos_eval_visibility(
+    const OntosAsset* asset,
+    int32_t clip_index,
+    float time_sec);
 
 /*
  * Loads an optional secondary .mot archive solely to harvest missing official facial clips

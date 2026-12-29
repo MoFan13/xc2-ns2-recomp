@@ -81,7 +81,7 @@ pub struct OntosSubmesh {
     pub material_index: u32,
     pub lod_index: u16,
     pub is_base_lod: u8,
-    pub reserved: u8,
+    pub vis_group: u8,
 }
 
 #[repr(C)]
@@ -215,6 +215,11 @@ pub struct OwnedMorphController {
     pub deltas: Vec<MorphDelta>,
 }
 
+pub struct ExtMeshVisRule {
+    pub default_visible: bool,
+    pub extra_track_slot: Option<usize>,
+}
+
 pub struct OntosAsset {
     pub vertices: Vec<OntosVertex>,
     pub indices: Vec<u32>,
@@ -232,6 +237,7 @@ pub struct OntosAsset {
     pub morph_vert_min: u32,
     pub morph_vert_max: u32,
     pub extra_track_slot_to_morph: Vec<Option<usize>>,
+    pub ext_mesh_vis_rules: Vec<ExtMeshVisRule>,
     pub fc_bone_mask: Vec<bool>,
     pub fc_bone_count: u32,
     /// Official facial overlay clips harvested from primary or secondary `.mot`:
@@ -464,6 +470,47 @@ impl OntosAsset {
             any_mapped = true;
         }
         any_mapped
+    }
+
+    pub fn eval_visibility(&self, clip_index: Option<usize>, time_sec: f32) -> u64 {
+        if self.ext_mesh_vis_rules.is_empty() {
+            return !0u64;
+        }
+        let anim = clip_index.and_then(|ci| self.animations.get(ci));
+        let mut mask = !0u64;
+        for (gi, rule) in self.ext_mesh_vis_rules.iter().enumerate().take(64) {
+            let mut visible = rule.default_visible;
+            if let (Some(a), Some(slot)) = (anim, rule.extra_track_slot) {
+                if let Some(mt) = &a.morph_tracks {
+                    let active_cnt = mt.track_indices.iter().filter(|&&x| x >= 0).count();
+                    let ti = mt.track_indices.get(slot).copied().unwrap_or(-1);
+                    if active_cnt > 0 && ti >= 0 {
+                        let max_f = a.frame_count.saturating_sub(1) as usize;
+                        let fps = if a.frames_per_second > 0.0 {
+                            a.frames_per_second
+                        } else {
+                            30.0
+                        };
+                        let frame = (time_sec.max(0.0) * fps).clamp(0.0, max_f as f32);
+                        let f0 = (frame.floor() as usize).min(max_f);
+                        let f1 = (frame.ceil() as usize).min(max_f);
+                        let frac = frame - (f0 as f32);
+                        let tiu = ti as usize;
+                        if let Some(&v0) = mt.track_values.get(f0 * active_cnt + tiu) {
+                            let v1 = mt.track_values.get(f1 * active_cnt + tiu).copied().unwrap_or(v0);
+                            if v0.is_finite() && v1.is_finite() {
+                                let val = v0 + (v1 - v0) * frac;
+                                visible = val > 0.5;
+                            }
+                        }
+                    }
+                }
+            }
+            if !visible {
+                mask &= !(1u64 << gi);
+            }
+        }
+        mask
     }
 
     pub fn overlay_facial_clip(
@@ -1145,6 +1192,23 @@ pub unsafe extern "C" fn ontos_eval_pose(
             OntosResult::ErrOutOfRange
         }
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ontos_eval_visibility(
+    asset: *const OntosAsset,
+    clip_index: i32,
+    time_sec: f32,
+) -> u64 {
+    if asset.is_null() {
+        return !0u64;
+    }
+    let clip = if clip_index < 0 {
+        None
+    } else {
+        Some(clip_index as usize)
+    };
+    (*asset).eval_visibility(clip, time_sec)
 }
 
 #[no_mangle]

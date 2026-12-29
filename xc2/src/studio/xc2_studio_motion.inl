@@ -1003,6 +1003,7 @@ struct StudioMotion {
             }
             b.facial.last_raw_clip = raw_clip;
             b.facial.last_local_time = local_time;
+            b.main_part.vis_mask = ontos_eval_visibility(b.main_part.asset, raw_clip, local_time);
             b.main_part.base_body_model_mats = b.main_part.cur_model_mats;
             b.main_part.base_body_skin_mats = b.main_part.cur_skin_mats;
             if (b.has_facial) {
@@ -1051,6 +1052,7 @@ struct StudioMotion {
                                            : std::clamp(local_time, 0.f, m.duration));
             if (ontos_eval_pose(att.part.asset, m.clip_idx, at,
                                 att.part.cur_skin_mats.data(), nullptr, anb) == ONTOS_OK) {
+                att.part.vis_mask = ontos_eval_visibility(att.part.asset, m.clip_idx, at);
                 att.part.slot_bones_dirty = {true, true, true};
             }
         }

@@ -423,6 +423,7 @@ struct DecodedPart {
     std::vector<float> skin_mats;
     std::vector<float> model_mats;
     int32_t initial_clip = -1;
+    uint64_t vis_mask = ~0ull;
     ~DecodedPart() {
         if (asset) ontos_free(asset);
     }
@@ -562,6 +563,7 @@ struct GpuPart {
     };
     std::vector<MatMeta> materials;
     std::vector<OntosSubmesh> submeshes;
+    uint64_t vis_mask = ~0ull;
     uint32_t vert_count = 0;
     uint32_t clip_count = 0;
 };
@@ -1259,6 +1261,7 @@ std::unique_ptr<DecodedPart> decode_single_part(const std::string& model_path,
                             part->info.bone_count);
         }
     }
+    part->vis_mask = ontos_eval_visibility(asset, part->initial_clip, 0.0f);
     return part;
 }
 
@@ -1270,6 +1273,8 @@ void compute_skinned_bounds(const DecodedPart& part, Vec3& out_min, Vec3& out_ma
     for (uint32_t si = 0; si < part.info.submesh_count; ++si) {
         const auto& sm = part.info.submeshes[si];
         if (!sm.is_base_lod) continue;
+        if (sm.vis_group > 0 && sm.vis_group <= 64 && ((part.vis_mask >> (sm.vis_group - 1)) & 1ull) == 0)
+            continue;
         if (sm.material_index < part.info.material_count && part.info.materials[sm.material_index].is_outline)
             continue;
         const uint32_t step = sm.vertex_count > 4000 ? 4u : 1u;
