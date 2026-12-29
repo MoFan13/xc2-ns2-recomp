@@ -55,8 +55,8 @@ export const en = {
     'play.reportClean': 'Last run',
     'play.recordReport': 'Record a report',
     'play.recordHint':
-      'Want us to look at this? Record a report: the game starts once more with the diagnostics on, and closing it packs the log, your settings and the frame times into a zip you can attach to an issue.',
-    'play.recordStarted': 'The game is starting. Play until it happens again, then close it - the zip lands in work\\reports.',
+      'Want us to look at this? Record a report: the game starts once more with diagnostics on, and closing it writes a redacted public summary zip to work\\reports. Review it before submitting and remove any sensitive paths, configs, saves, or debug dumps; for public issues you can also start with version, GPU, driver, repro steps, and a redacted error summary.',
+    'play.recordStarted': 'The game is starting. Play until it happens again, then close it - a redacted report zip lands in work\\reports (review before uploading).',
     'play.reportCrashed': 'The game did not end cleanly',
     'play.fileNew': ' (new)',
     'play.problemRepo': 'The repository was not found. Set its folder in Settings.',
@@ -594,10 +594,10 @@ export const en = {
     'about.noGameFiles': 'No game files included.',
     'about.reportTitle': 'Something went wrong?',
     'about.reportHint':
-      'This starts the game once with the diagnostics on. Play until the problem shows, then close the window: a zip with the log, your settings and the frame times lands in work\\reports, ready to attach to an issue.',
+      'This starts the game once with diagnostics on. Play until the problem shows, then close the window: a redacted public summary zip lands in work\\reports. Before submitting, please review and remove any usernames, full paths, configs, saves, or debug dumps; for public issues, version, GPU, driver, repro steps, and a redacted error summary are a good start.',
     'about.reportStart': 'Record a report',
     'about.reportOpen': 'Open the reports folder',
-    'about.reportStarted': 'The game is starting. Play until the problem shows, then close it - the zip appears in work\\reports.',
+    'about.reportStarted': 'The game is starting. Play until the problem shows, then close it - a redacted report zip appears in work\\reports (review before uploading).',
     'about.legal': 'You need your own legally dumped copy of the game. This project contains no game code or data and is not affiliated with or endorsed by Nintendo or Monolith Soft. Xenoblade Chronicles, Xenoblade Chronicles 2, Nintendo and Nintendo Switch 2 are trademarks of Nintendo; they are used here only to say which game this works with.',
   'setup.tool.visualStudio': 'Visual Studio C++ tools',
   'setup.tool.visualStudio.hint': 'Visual Studio 2022 Build Tools or newer with the C++ workload.',

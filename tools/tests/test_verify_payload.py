@@ -147,11 +147,91 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pyc"):
             check_tree(self.root, "0.4.0", allow_no_ffmpeg=True)
 
+    def test_forbidden_game_extensions_and_case_variants(self):
+        """DIST-02 regression: all forbidden game/key/cache extensions (including uppercase) must be rejected."""
+        for name in (
+            "test.nso", "test.spv", "test.keys", "test.pack", "test.ard", "test.arh",
+            "test.nro", "test.nca", "test.nup", "test.xci", "test.nsp", "test.kef",
+            "test.kips", "test.sav", "tools/TEST.KEYS", "tools/SUB/DUMP.NSP",
+        ):
+            p = self.root / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "forbidden extension"):
+                check_tree(self.root, "0.4.0", allow_no_ffmpeg=True)
+            p.unlink()
+
+    def test_nested_forbidden_dirs_and_private_marker(self):
+        """DIST-01/02 regression: nested romfs/exefs/shader_cache and PRIVATE-DO-NOT-DISTRIBUTE.txt must be rejected."""
+        for rel in (
+            "tools/romfs/fake",
+            "tools/sub/exefs/main",
+            "extra/shader_cache/foo.txt",
+            "PRIVATE-DO-NOT-DISTRIBUTE.txt",
+            "tools/private-do-not-distribute.txt",
+            "tools/main.npdm",
+        ):
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("forbidden")
+            with self.assertRaisesRegex(ValueError, "unexpected payload entry"):
+                check_tree(self.root, "0.4.0", allow_no_ffmpeg=True)
+            p.unlink()
+            # clean up empty forbidden directory if created
+            for parent in p.parents:
+                if parent == self.root:
+                    break
+                if parent.exists() and not any(parent.iterdir()):
+                    parent.rmdir()
+
+    def test_legitimate_toolchain_files_pass(self):
+        """Positive control: legitimate bundled toolchain artifacts remain allowed."""
+        extras = (
+            "tools/spirv_harness/Ryujinx.Graphics.Shader.dll",
+            "tools/cxxfilt/llvm-cxxfilt.exe",
+            "runtime/xc2_rt.map",
+            "fonts/SourceHanSansSC-Regular.otf",
+        )
+        for rel in extras:
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"ok")
+        check_tree(self.root, "0.4.0", allow_no_ffmpeg=True)
+
     def test_final_zip(self):
         with zipfile.ZipFile(self.archive, "w") as z:
             for path in self.root.rglob("*"):
-                z.write(path, path.relative_to(self.root))
+                if path.is_file():
+                    z.write(path, path.relative_to(self.root).as_posix())
         check_archive(self.root, self.archive)
+
+        # Backslash path must be rejected by shared payload rules
+        self.assertIsNotNone(verify_payload.find_payload_violation(r"tools\report.py", reject_backslash=True))
+        self.assertIsNotNone(verify_payload.find_payload_violation(r"tools\romfs\fake"))
+
+        # ZIP missing required licenses must be rejected independently
+        bad_lic = self.root.parent / "bad-lic.zip"
+        with zipfile.ZipFile(bad_lic, "w") as z:
+            z.writestr("tools/report.py", "report")
+        with self.assertRaisesRegex(ValueError, "missing or empty license in ZIP"):
+            check_archive(self.root, bad_lic)
+
+        # Case-colliding duplicate entry in ZIP must be rejected
+        bad_dup = self.root.parent / "bad-dup.zip"
+        with zipfile.ZipFile(bad_dup, "w") as z:
+            z.writestr("tools/report.py", "report")
+            z.writestr("tools/REPORT.PY", "report")
+        with self.assertRaisesRegex(ValueError, "duplicate or case-colliding"):
+            check_archive(self.root, bad_dup)
+
+        # Private marker smuggled directly into ZIP must be rejected
+        bad_priv = self.root.parent / "bad-priv.zip"
+        with zipfile.ZipFile(bad_priv, "w") as z:
+            z.writestr("PRIVATE-DO-NOT-DISTRIBUTE.txt", "private")
+        with self.assertRaisesRegex(ValueError, "forbidden ZIP entry"):
+            check_archive(self.root, bad_priv)
+
+        # Content tampered after zip creation must be rejected
         (self.root / "tools/report.py").write_text("change")
         with self.assertRaisesRegex(ValueError, "ZIP mismatch"):
             check_archive(self.root, self.archive)

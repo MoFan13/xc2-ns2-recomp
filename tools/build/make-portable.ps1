@@ -1,4 +1,10 @@
-# make-portable.ps1 -- assemble a self-contained XC2 run directory for another PC / another card.
+﻿# make-portable.ps1 -- assemble a PRIVATE self-contained XC2 run directory for personal migration
+# to another PC / GPU you own.
+#
+#   WARNING: PRIVATE PERSONAL MIGRATION ONLY -- DO NOT DISTRIBUTE / 仅限本人迁移，禁止上传或转发
+#   Output always contains PRIVATE-DO-NOT-DISTRIBUTE.txt (even with -SkipRomfs, because lifted
+#   executables, shader caches, and ExeFS files are never suitable for public distribution).
+#   Official release packages are built strictly from controlled inputs via make-package.ps1.
 #
 #   .\make-portable.ps1 -Destination <drive>:\xc2-portable          # full copy (~10.7 GB)
 #   .\make-portable.ps1 -Destination <drive>:\xc2-portable -Mode hardlink  # same volume, instant
@@ -81,9 +87,31 @@ if (-not $SkipRomfs) {
     }
 }
 
+$privateMarker = @"
+PRIVATE PERSONAL MIGRATION ONLY — DO NOT DISTRIBUTE
+仅限本人跨机迁移使用，禁止上传、转发或公开发布
+
+This folder was created by tools/build/make-portable.ps1 for personal use on another PC you own.
+Even when created with -SkipRomfs, it contains locally built game-derived executables (xc2_boot.exe),
+translated shader caches (.spv / .pack), and/or ExeFS/RomFS game files that must NEVER be uploaded,
+shared, or redistributed.
+
+此目录由 tools/build/make-portable.ps1 生成，仅限本人跨机迁移使用。
+即使使用了 -SkipRomfs，目录内仍包含本地构建的游戏程序（xc2_boot.exe）、着色器缓存（.spv / .pack）
+及/或 ExeFS/RomFS 游戏文件，严禁上传、转发或公开发布。
+
+Official release packages are built exclusively via tools/build/make-package.ps1.
+"@
+Set-Content -LiteralPath (Join-Path $Destination 'PRIVATE-DO-NOT-DISTRIBUTE.txt') -Value $privateMarker -Encoding UTF8
+
 $readme = @"
-XC2 static recompilation -- portable run directory
+PRIVATE PERSONAL MIGRATION ONLY — DO NOT DISTRIBUTE / 仅限本人迁移，禁止上传或转发
+XC2 static recompilation -- private portable run directory
 built $(Get-Date -Format 'yyyy-MM-dd HH:mm')
+
+WARNING: This directory contains locally built game-derived files and/or game data.
+It is ONLY for personal migration to another PC you own. Do NOT upload, share, or redistribute.
+警告：本目录包含本地生成的游戏程序/着色器缓存及/或游戏数据，仅限本人迁移，禁止上传或转发。
 
 Run:  double-click play.cmd   (or: pwsh -File tools\run\play.ps1 -PresentHz 60)
 
@@ -109,3 +137,4 @@ same playthrough.
 Set-Content -LiteralPath (Join-Path $Destination 'README.txt') -Value $readme -Encoding UTF8
 $sz = (Get-ChildItem -LiteralPath $Destination -Recurse -File | Measure-Object Length -Sum)
 Write-Host ("done: {0:N0} files, {1:N2} GB" -f $sz.Count, ($sz.Sum/1GB)) -ForegroundColor Green
+Write-Host "REMINDER: PRIVATE-DO-NOT-DISTRIBUTE.txt written — personal migration only, do NOT upload or share (仅限本人迁移，禁止上传或转发)." -ForegroundColor Yellow

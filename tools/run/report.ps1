@@ -6,7 +6,8 @@
 .DESCRIPTION
   A bug report about rendering is worth nothing as prose: the four facts that decide a diagnosis are the validation
   layer's VUIDs, the capability lines the driver reports, whether the device was lost, and the frame times. This runs
-  the game with all of them switched on and writes a folder plus a zip that can be attached to an issue as-is.
+  the game with all of them switched on and writes a redacted summary folder/zip by default. Pass -Full only when you
+  need raw logs locally; always review and remove sensitive information before sharing publicly.
 
   It never stops the game. Close the window when you have seen enough (or let it crash); this packages whatever the
   run produced, including a crash.
@@ -21,6 +22,7 @@ param(
     [string]$FromLog = '',
     [string]$Note = '',
     [int]$VuidLimit = 20,
+    [switch]$Full,
     [switch]$NoZip
 )
 $ErrorActionPreference = 'Stop'
@@ -57,8 +59,15 @@ if (-not $new) { $new = @($after | Sort-Object { (Get-Item $_).LastWriteTime } -
 $log = $new | Sort-Object { (Get-Item $_).LastWriteTime } -Descending | Select-Object -First 1
 if ($FromLog) { $log = (Resolve-Path $FromLog).Path }
 if (-not $log) { throw 'the run wrote no log at all' }
-Copy-Item $log (Join-Path $outDir 'run.log') -Force
+if ($Full) { Copy-Item $log (Join-Path $outDir 'run.log') -Force }
 $lines = Get-Content $log
+
+function Redact-Paths([string]$text) {
+    $t = $text -replace '\\\\[^\\/\s,;''"\r\n)\]]+\\[^,;''"\r\n)\]]*', '<REDACTED_PATH>'
+    $t = $t -replace '[A-Za-z]:[\\/][^,;''"\r\n)\]]*', '<REDACTED_PATH>'
+    $t = $t -replace '/(?:Users|home)/[^,;''"\r\n)\]]*', '<REDACTED_PATH>'
+    return $t
+}
 
 function Save-Section([string]$name, [string[]]$text) {
     $p = Join-Path $outDir $name
@@ -84,23 +93,45 @@ elseif ($ready -match 'validation off,') { 'Vulkan validation inactive. An empty
 else { 'Vulkan validation status unknown (no confirmed device status).' }
 $summary = @($validation, '', 'count  id')
 foreach ($k in ($seen.Keys | Sort-Object { -$seen[$_] })) { $summary += ('{0,-6} {1}' -f $seen[$k], $k) }
-Save-Section 'vuids.txt' ($summary + @('') + @('--- first ' + $VuidLimit + ' full messages ---') + @($vuids | Select-Object -First $VuidLimit))
+if ($Full) {
+    Save-Section 'vuids.txt' ($summary + @('') + @('--- first ' + $VuidLimit + ' full messages ---') + @($vuids | Select-Object -First $VuidLimit))
+} else {
+    Save-Section 'vuids.txt' $summary
+}
 
 # 2. what the driver says it can do
-Save-Section 'features.txt' @($lines | Where-Object { $_ -match 'gfx: features:|gfx: device ready:|gfx: swapchain' })
+$featLines = @($lines | Where-Object { $_ -match 'gfx: features:|gfx: device ready:|gfx: swapchain' })
+if (-not $Full) { $featLines = @($featLines | ForEach-Object { Redact-Paths $_ }) }
+Save-Section 'features.txt' $featLines
 
 # 3. did the device go away
 $lost = @($lines | Where-Object { $_ -match 'device lost|DEVICE_LOST|svcBreak|HOST EXCEPTION|vkQueueSubmit2 failed|vkWaitForFences' })
-Save-Section 'device-lost.txt' $lost
+if ($Full) {
+    Save-Section 'device-lost.txt' $lost
+} elseif ($lost.Count -gt 0) {
+    Save-Section 'device-lost.txt' @("Public summary: $($lost.Count) fault/device-lost line(s) detected (pass -Full locally to inspect raw lines).")
+} else {
+    Save-Section 'device-lost.txt' @()
+}
 
 # 4. what was running: the exe, the ini, the shader patches, the toolchain
-$env_lines = @()
+$env_lines = @('mode       ' + $(if ($Full) { 'full (unredacted - review before sharing)' } else { 'public (redacted)' }))
 $exe = Join-Path $root 'xc2\build\301\boot\xc2_boot.exe'
-if (Test-Path $exe) { $i = Get-Item $exe; $env_lines += ('exe        {0}  {1:N1} MB  {2}' -f $i.LastWriteTime, ($i.Length / 1MB), $i.FullName) }
+if (Test-Path $exe) {
+    $i = Get-Item $exe
+    if ($Full) { $env_lines += ('exe        {0}  {1:N1} MB  {2}' -f $i.LastWriteTime, ($i.Length / 1MB), $i.FullName) }
+    else { $env_lines += ('exe        {0}  {1:N1} MB' -f $i.LastWriteTime, ($i.Length / 1MB)) }
+}
 $ini = Join-Path $root 'xc2\build\boot\nxrt.ini'
 if (Test-Path $ini) {
-    $env_lines += 'ini        ' + $ini
-    foreach ($l in Get-Content $ini) { if ($l -match '^\s*[a-z_0-9]+\s*=') { $env_lines += '  ' + $l.Trim() } }
+    $env_lines += $(if ($Full) { 'ini        ' + $ini } else { 'ini        (redacted paths/comments)' })
+    foreach ($l in Get-Content $ini) {
+        if ($l -match '^\s*[a-z_0-9]+\s*=') {
+            $trimmed = ($l -split '[;#]', 2)[0].Trim()
+            if (-not $Full) { $trimmed = Redact-Paths $trimmed }
+            $env_lines += '  ' + $trimmed
+        }
+    }
 }
 $patchDir = Join-Path $root 'xc2\game\shader-patch'
 if (Test-Path $patchDir) {
@@ -139,7 +170,8 @@ $readme = @(
     'environment.txt   the exe, the ini, the installed shader patches, the toolchain',
     'frame-times.csv   one line per presented frame (only with -Headless)',
     '',
-    'Attach the zip to the issue as-is. Nothing here is game data: it is the log, the settings and the timing.'
+    'Before submitting, please review and remove sensitive information (usernames, full paths, configs, saves, or debug dumps).',
+    'For public issues, you can start by sharing the version, GPU, driver, reproduction steps, and a redacted error summary.'
 )
 Set-Content -LiteralPath (Join-Path $outDir 'README.txt') -Value $readme -Encoding UTF8
 

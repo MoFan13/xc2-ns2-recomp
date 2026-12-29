@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-r"""Run the game once with every diagnostic on and pack what it said into one zip.
+r"""Run the game once with every diagnostic on and pack a redacted summary into one zip.
 
-    app\tools\python\python.exe app\tools\report.py                  run, window, diagnostics on
+    app\tools\python\python.exe app\tools\report.py                  run, window, diagnostics on (public redacted zip)
     app\tools\python\python.exe app\tools\report.py --headless --seconds 30
     app\tools\python\python.exe app\tools\report.py --from-log work\logs\play-....log
+    app\tools\python\python.exe app\tools\report.py --full --no-zip  local preview with raw logs/dumps (review before sharing)
 
-A bug report about rendering is worth nothing as prose: the facts that decide a diagnosis are the validation
-layer's VUIDs, the capability lines the driver reports, whether the device was lost, and the frame times. This
-runs the game with all of them on and writes work\reports\report-<stamp>.zip, which can be attached to an issue
-as-is. It never kills a game you started yourself; with --seconds it stops the one it started.
+By default, this writes a public (redacted) summary to work\reports\report-<stamp>.zip containing only
+allowlisted fields (version/GPU/driver/VUID counts/structured fault counts/sanitized settings/frame times),
+omitting raw logs, mod folder names, local paths, and crash dumps. Pass --full only when you explicitly want
+a local full bundle to inspect and redact manually before sharing. It never kills a game you started yourself;
+with --seconds it stops the one it started.
 
 Pure standard library, so the Python that ships in the package runs it. No PowerShell, no .NET.
 """
@@ -43,6 +45,157 @@ def resolve_install_root(script_path):
 ROOT = resolve_install_root(__file__)
 
 VUID_RE = re.compile(r"(VUID-[A-Za-z0-9_-]+|Undefined-Value-[A-Za-z]+)")
+
+# Path redaction patterns: consume up to common delimiters so Windows paths with spaces
+# (e.g. a drive path containing spaces) or trailing tokens in the same segment cannot leak.
+WIN_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^,;\"'\r\n)\]]*")
+UNC_PATH_RE = re.compile(r"\\\\[^\\/\s,;\"'\r\n)\]]+\\[^,;\"'\r\n)\]]*")
+UNIX_USER_PATH_RE = re.compile(r"/(?:Users|home|mnt/[a-zA-Z])/[^,;\"'\r\n)\]]*")
+FEATURE_KV_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)\s+([0-9]+)\b")
+FAULT_EVENT_PATTERNS = (
+    ("DEVICE_LOST", re.compile(r"device lost|DEVICE_LOST")),
+    ("vkQueueSubmit2 failed", re.compile(r"vkQueueSubmit2 failed")),
+    ("vkWaitForFences", re.compile(r"vkWaitForFences")),
+    ("svcBreak", re.compile(r"svcBreak")),
+    ("HOST EXCEPTION", re.compile(r"HOST EXCEPTION")),
+)
+ERROR_CODE_RE = re.compile(r"\b(?:VK_ERROR_[A-Z0-9_]+|0x[0-9A-Fa-f]{4,16}|code\s*=?\s*-?[0-9]+)\b")
+SAFE_INI_KEY_BLOCKLIST = (
+    "path", "dir", "file", "romfs", "exefs", "save", "dump", "log", "cache",
+    "shader", "mod", "user", "name", "host", "url", "token", "key", "secret",
+)
+SAFE_INI_VALUE_RE = re.compile(
+    r"^(?:"
+    r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|0x[0-9A-Fa-f]+)"
+    r"|[0-9]{3,5}x[0-9]{3,5}"
+    r"|(?:true|false|yes|no|on|off|auto|none|default|window|fullscreen|borderless|headless"
+    r"|fifo|mailbox|immediate|taau|fsr|fsr1|fsr2|fsr3|fsr4|dlss|nis|bilinear|bicubic|linear|nearest"
+    r"|stereo|surround|5\.1|library|ffmpeg|nvdec|d3d11va|vulkan|cpu"
+    r"|low|medium|high|ultra|performance|balanced|quality|native)"
+    r"|[a-z]{2}(?:-[A-Za-z]{2,4})?"
+    r"|(?:Key|Pad|Mouse|Btn|Axis)_[A-Za-z0-9]{1,12}"
+    r")$",
+    re.IGNORECASE,
+)
+LOG_PREFIX_RE = re.compile(r"^\[[^\]]*\]\s*")
+PRIVACY_NOTICE = (
+    "Before submitting, please review and remove any sensitive information such as usernames, "
+    "full paths, configs, saves, or debug dumps. For public issues, you can start by sharing "
+    "the version, GPU, driver, reproduction steps, and a redacted error summary.\n"
+    "提交前请检查并删除用户名、完整路径、配置、存档与调试转储等敏感内容。"
+    "公开 Issue 可先提供版本、GPU、驱动、复现步骤和已脱敏错误摘要。"
+)
+
+
+def redact_paths(text, extra_roots=()):
+    """Replace local filesystem paths and known roots with neutral placeholders."""
+    out = text
+    for root in extra_roots:
+        if not root:
+            continue
+        for variant in {str(root), str(root).replace("\\", "/"), str(root).replace("/", "\\")}:
+            if len(variant) >= 3:
+                out = re.sub(re.escape(variant), "<INSTALL_DIR>", out, flags=re.IGNORECASE)
+    out = UNC_PATH_RE.sub("<REDACTED_PATH>", out)
+    out = WIN_PATH_RE.sub("<REDACTED_PATH>", out)
+    out = UNIX_USER_PATH_RE.sub("<REDACTED_PATH>", out)
+    return out
+
+
+def strip_log_prefix(line):
+    return LOG_PREFIX_RE.sub("", line).strip()
+
+
+def extract_public_features(lines, extra_roots=()):
+    """Extract only structured GPU / driver / Vulkan capability lines, redacting any embedded paths."""
+    out = []
+    for raw in lines:
+        body = strip_log_prefix(raw)
+        if body.startswith("gfx: features:"):
+            kvs = FEATURE_KV_RE.findall(body[len("gfx: features:"):])
+            if kvs:
+                out.append("gfx: features: " + " ".join(f"{k} {v}" for k, v in kvs))
+        elif body.startswith("gfx: device ready:"):
+            payload = body[len("gfx: device ready:"):].strip()
+            parts = [redact_paths(p.strip(), extra_roots) for p in payload.split(",")]
+            out.append("gfx: device ready: " + ", ".join(p for p in parts if p))
+        elif body.startswith("gfx: swapchain"):
+            out.append(redact_paths(body, extra_roots))
+        elif body.startswith(("gfx: driver:", "gfx: vulkan", "runtime: nxrt starting")):
+            out.append(redact_paths(body, extra_roots))
+    return out
+
+
+def extract_public_device_lost(lines):
+    """Return structured fault event counts and error codes without copying raw log lines."""
+    counts = {}
+    codes = set()
+    for line in lines:
+        matched = False
+        for label, pat in FAULT_EVENT_PATTERNS:
+            if pat.search(line):
+                counts[label] = counts.get(label, 0) + 1
+                matched = True
+        if matched:
+            for code in ERROR_CODE_RE.findall(line):
+                codes.add(code)
+    if not counts:
+        return []
+    out = ["Public summary (counts and error codes only; run with --full for raw lines):", ""]
+    out.append("count  event")
+    for label, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        out.append("%-6d %s" % (n, label))
+    if codes:
+        out.append("")
+        out.append("error codes: " + ", ".join(sorted(codes)[:20]))
+    return out
+
+
+def sanitize_ini_lines(text):
+    """Strip comments and paths from an INI file, keeping only safe scalar key=value entries."""
+    out = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and "]" in line:
+            sec = line[1:line.index("]")].strip()
+            if re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", sec):
+                out.append(f"[{sec}]")
+            continue
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,48}", key):
+            continue
+        value = value.strip()
+        if value.startswith('"') and '"' in value[1:]:
+            value = value.split('"', 2)[1]
+        else:
+            value = re.split(r"\s*[;#]", value, 1)[0].strip()
+        low_key = key.lower()
+        if (any(tok in low_key for tok in SAFE_INI_KEY_BLOCKLIST)
+                or "\\" in value or "/" in value or ":" in value
+                or not SAFE_INI_VALUE_RE.fullmatch(value)):
+            out.append(f"{key} = <REDACTED>")
+        else:
+            out.append(f"{key} = {value}")
+    return out
+
+
+def detect_build_version(lines):
+    """Return a clean version label from PAYLOAD-VERSION or runtime log if available."""
+    pv = Path(ROOT) / "PAYLOAD-VERSION"
+    if pv.is_file():
+        ver = pv.read_text(encoding="utf-8", errors="ignore").strip()
+        if re.fullmatch(r"[A-Za-z0-9._+-]{1,48}", ver):
+            return ver
+    for line in lines:
+        m = re.search(r"NXRT_TITLE_DISPLAY_VERSION=([A-Za-z0-9._+-]+)", line)
+        if m:
+            return "title-" + m.group(1)
+    return ""
 
 
 def read_env(path):
@@ -246,11 +399,22 @@ def run_game(args, out_dir):
         except OSError:
             pass
     ended = time.time_ns()
+    collected_dumps = []
     for path, previous in dumps.items():
         now = signature(path)
         if now and now != previous and started <= now[0] <= ended:
-            (Path(out_dir) / path.name).write_bytes(path.read_bytes())
-    return log, ["ExeFS      " + exefs, "fps / Hz   %s / %s" % (env["NXRT_XC2_FPS"], env["NXRT_NVN_PRESENT_INTERVAL_HZ"])]
+            collected_dumps.append(path.name)
+            if args.full:
+                (Path(out_dir) / path.name).write_bytes(path.read_bytes())
+    header = ["fps / Hz   %s / %s" % (env["NXRT_XC2_FPS"], env["NXRT_NVN_PRESENT_INTERVAL_HZ"])]
+    if args.full:
+        header.insert(0, "ExeFS      " + exefs)
+    else:
+        header.insert(0, "ExeFS      " + ("patched" if "exefs-patched" in exefs.replace("\\", "/").lower() else "default"))
+    if collected_dumps and not args.full:
+        header.append("fault dumps detected locally (omitted from public report; use --full to inspect locally): "
+                      + ", ".join(sorted(set(collected_dumps))))
+    return log, header
 
 
 def section(out_dir, name, lines):
@@ -260,7 +424,7 @@ def section(out_dir, name, lines):
     return path
 
 
-def collect_flags(lines):
+def collect_flags(lines, public=True):
     """5-second triage flags: highlight non-default / external conditions at the top of environment.txt."""
     flags = []
     # 1. CPU affinity check on Windows (catches manual core pinning like #82)
@@ -304,7 +468,10 @@ def collect_flags(lines):
         mods = sorted(d for d in os.listdir(mods_dir)
                       if not d.startswith(".") and os.path.isdir(os.path.join(mods_dir, d)))
         if mods:
-            flags.append("FLAG: %d mod folder(s) present: %s" % (len(mods), ", ".join(mods[:8])))
+            if public:
+                flags.append("FLAG: %d mod folder(s) present (names omitted in public report)" % len(mods))
+            else:
+                flags.append("FLAG: %d mod folder(s) present: %s" % (len(mods), ", ".join(mods[:8])))
     # 4. Vulkan validation actually active (impacts performance measurements)
     if any("validation on," in l for l in lines):
         flags.append("FLAG: Vulkan validation layer was ACTIVE in this run (perf numbers are lower than normal)")
@@ -312,16 +479,18 @@ def collect_flags(lines):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Collect one diagnostics report into a zip.")
+    ap = argparse.ArgumentParser(description="Collect one diagnostics report into a zip (public redacted mode by default).")
     ap.add_argument("--headless", action="store_true", help="no window")
     ap.add_argument("--seconds", type=int, default=0, help="stop the game this many seconds after it starts")
     ap.add_argument("--stall", type=int, default=60, help="stop when the log has not grown for this many seconds (a frozen game)")
     ap.add_argument("--from-log", default="", help="package this log instead of running the game")
     ap.add_argument("--exe", default="", help="the game executable (default: <install>\\xc2_boot.exe)")
     ap.add_argument("--no-validation", action="store_true", help="do not force NXRT_GFX_VALIDATION=1 (better for perf captures)")
-    ap.add_argument("--no-zip", action="store_true")
+    ap.add_argument("--full", action="store_true", help="include raw run.log, full configs, mod names, and crash dumps (review/redact before sharing)")
+    ap.add_argument("--no-zip", action="store_true", help="keep the report folder unzipped for local preview")
     args = ap.parse_args()
 
+    public_mode = not args.full
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     reports = Path(ROOT) / "work/reports"
     reports.mkdir(parents=True, exist_ok=True)
@@ -350,6 +519,10 @@ def main():
     elif "validation off," in ready:
         validation = "Vulkan validation inactive. An empty list is inconclusive."
 
+    extra_roots = [ROOT, os.path.dirname(os.path.abspath(log))]
+    if args.exe:
+        extra_roots.append(os.path.dirname(os.path.abspath(args.exe)))
+
     # 1. the validation layer, which is the whole point
     vuids = [l for l in lines if "VUID-" in l or "Undefined-Value-" in l]
     counts = {}
@@ -358,16 +531,25 @@ def main():
         if m:
             counts[m.group(1)] = counts.get(m.group(1), 0) + 1
     summary = ["count  id"] + ["%-6d %s" % (n, k) for k, n in sorted(counts.items(), key=lambda kv: -kv[1])]
-    section(out_dir, "vuids.txt",
-            [validation, ""] + summary + ["", "--- first 20 full messages ---"] + vuids[:20])
+    if public_mode:
+        section(out_dir, "vuids.txt", [validation, ""] + summary)
+    else:
+        section(out_dir, "vuids.txt",
+                [validation, ""] + summary + ["", "--- first 20 full messages ---"] + vuids[:20])
 
     # 2. what the driver says it can do
-    section(out_dir, "features.txt",
-            [l for l in lines if "gfx: features:" in l or "gfx: device ready:" in l or "gfx: swapchain" in l])
+    if public_mode:
+        section(out_dir, "features.txt", extract_public_features(lines, extra_roots))
+    else:
+        section(out_dir, "features.txt",
+                [l for l in lines if "gfx: features:" in l or "gfx: device ready:" in l or "gfx: swapchain" in l])
 
     # 3. did the device go away
-    section(out_dir, "device-lost.txt",
-            [l for l in lines if re.search(r"device lost|DEVICE_LOST|svcBreak|HOST EXCEPTION|vkQueueSubmit2 failed|vkWaitForFences", l)])
+    if public_mode:
+        section(out_dir, "device-lost.txt", extract_public_device_lost(lines))
+    else:
+        section(out_dir, "device-lost.txt",
+                [l for l in lines if re.search(r"device lost|DEVICE_LOST|svcBreak|HOST EXCEPTION|vkQueueSubmit2 failed|vkWaitForFences", l)])
 
     movie = MovieStartup()
     for line in lines:
@@ -377,8 +559,12 @@ def main():
                          % (dec, movie.pending[dec], movie.seconds))
 
     # 4. what was running
+    build_ver = detect_build_version(lines)
+    if build_ver:
+        env_lines.insert(0, "version    " + build_ver)
+    env_lines.insert(0, "mode       " + ("public (redacted)" if public_mode else "full (unredacted - review before sharing)"))
     if not args.from_log:
-        flags = collect_flags(lines)
+        flags = collect_flags(lines, public=public_mode)
         if flags:
             env_lines.append("triage flags:")
             for fl in flags:
@@ -388,25 +574,58 @@ def main():
         exe = args.exe or os.path.join(ROOT, "xc2_boot.exe")
         if os.path.isfile(exe):
             st = os.stat(exe)
-            env_lines.append("exe        %s  %.1f MB  %s" % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
-                                                            st.st_size / 1048576.0, exe))
+            if public_mode:
+                env_lines.append("exe        %s  %.1f MB" % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
+                                                            st.st_size / 1048576.0))
+            else:
+                env_lines.append("exe        %s  %.1f MB  %s" % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
+                                                                st.st_size / 1048576.0, exe))
         for ini_name in ("nxrt.ini", "controls.ini"):
             ini = os.path.join(ROOT, ini_name)
             if os.path.isfile(ini):
-                env_lines.append("%-10s %s" % (ini_name, ini))
-                for l in Path(ini).read_text(encoding="utf-8", errors="ignore").splitlines():
-                    if l.strip():
-                        env_lines.append("  " + l.rstrip())
-        env_lines.append("serial     %s" % os.path.join(ROOT, "shader_cache", "spirv"))
+                raw_text = Path(ini).read_text(encoding="utf-8", errors="ignore")
+                if public_mode:
+                    env_lines.append("%-10s (sanitized)" % ini_name)
+                    for l in sanitize_ini_lines(raw_text):
+                        env_lines.append("  " + l)
+                else:
+                    env_lines.append("%-10s %s" % (ini_name, ini))
+                    for l in raw_text.splitlines():
+                        if l.strip():
+                            env_lines.append("  " + l.rstrip())
         if os.path.isdir(os.path.join(ROOT, "shader_cache", "spirv")):
-            env_lines.append("  %d shader(s)" % len([f for f in os.listdir(os.path.join(ROOT, "shader_cache", "spirv")) if f.endswith(".spv")]))
-        env_lines.append("python     %s" % sys.version.replace("\n", " "))
+            count_spv = len([f for f in os.listdir(os.path.join(ROOT, "shader_cache", "spirv")) if f.endswith(".spv")])
+            if public_mode:
+                env_lines.append("shaders    %d shader(s)" % count_spv)
+            else:
+                env_lines.append("serial     %s" % os.path.join(ROOT, "shader_cache", "spirv"))
+                env_lines.append("  %d shader(s)" % count_spv)
+        env_lines.append("python     %s" % (sys.version.split()[0] if public_mode else sys.version.replace("\n", " ")))
         env_lines.append("platform   %s" % sys.platform)
     section(out_dir, "environment.txt", env_lines)
 
-    (Path(out_dir) / "run.log").write_bytes(Path(log).read_bytes())
+    if not public_mode:
+        (Path(out_dir) / "run.log").write_bytes(Path(log).read_bytes())
 
-    readme = """Rendering report, %s\n%s
+    if public_mode:
+        readme = """Rendering report (public / redacted), %s
+%s
+
+vuids.txt          VUID counts only (raw log lines omitted in public mode)
+features.txt       structured GPU / driver / Vulkan capability summary (paths redacted)
+device-lost.txt    structured fault counts and error codes (empty is good)
+environment.txt    sanitized settings, triage flags (mod count only), and build version
+frame-times.csv    one line per presented frame (when generated)
+
+Raw logs (run.log), mod folder names, full local paths, and crash dumps (xc2_boot_*.txt)
+are omitted by default. Use --full --no-zip locally if you want to inspect and redact them
+by hand before sharing.
+
+%s
+""" % (stamp, validation, PRIVACY_NOTICE)
+    else:
+        readme = """Rendering report (FULL / UNREDACTED), %s
+%s
 
 run.log            the whole log of one run
 vuids.txt          every VUID by count, then the first 20 in full
@@ -416,20 +635,22 @@ environment.txt    live settings when available, omitted for historical logs
 frame-times.csv    one line per presented frame (when generated)
 xc2_boot_*.txt     freeze / crash / device-lost dumps from the run (when generated)
 
-Attach the zip to the issue as-is. Nothing here is game data: it is the log, the settings and the timing.
-""" % (stamp, validation)
+WARNING: This FULL report contains raw logs, local paths, configs, and/or fault dumps.
+%s
+""" % (stamp, validation, PRIVACY_NOTICE)
     with open(os.path.join(out_dir, "README.txt"), "w", encoding="utf-8") as f:
         f.write(readme)
 
     if args.no_zip:
         print("report folder: %s" % out_dir)
+        print(PRIVACY_NOTICE)
         return
     zip_path = out_dir + ".zip"
     with zipfile.ZipFile(zip_path, "x", zipfile.ZIP_DEFLATED) as z:
         for name in os.listdir(out_dir):
             z.write(os.path.join(out_dir, name), name)
     print("report zip: %s" % zip_path)
-    print("attach that file to the issue.")
+    print(PRIVACY_NOTICE)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,9 @@ import re
 import sys
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from payload_rules import find_payload_violation
+
 
 def check_environment():
     import capstone
@@ -146,28 +149,49 @@ def check_tree(root, version, allow_no_ffmpeg=False):
             got_hash = _sha256_file(dst)
             if got_hash != want_hash.lower():
                 raise ValueError(f"FFmpeg license hash mismatch for {dst.relative_to(root).as_posix()}: {got_hash} != {want_hash}")
+    seen_lower = set()
     for path in root.rglob("*"):
-        parts = path.relative_to(root).as_posix().lower().split("/")
-        if (parts[0] in {"app", "work", "save", "nup_dump", "shader_cache", "game", "exefs", "romfs"}
-                or parts[:2] in (["docs", "internal"], ["xc2", "game"])
-                or path.suffix.lower() in {".pyc", ".nso", ".spv", ".xci", ".nsp"}):
-            raise ValueError("unexpected payload entry: " + str(path))
+        rel = path.relative_to(root).as_posix()
+        violation = find_payload_violation(rel)
+        if violation:
+            raise ValueError(f"unexpected payload entry ({violation}): {rel}")
+        low = rel.lower()
+        if low in seen_lower:
+            raise ValueError("case-colliding payload entry: " + rel)
+        seen_lower.add(low)
 
 
 def check_archive(root, archive):
     pending = {p.relative_to(root).as_posix(): p for p in root.rglob("*") if p.is_file()}
+    seen_lower = set()
+    present_files = {}
     with zipfile.ZipFile(archive) as z:
         for entry in z.infolist():
+            raw_name = entry.filename
+            if "\\" in raw_name:
+                raise ValueError("backslash in ZIP entry: " + raw_name)
+            norm = raw_name.rstrip("/")
+            violation = find_payload_violation(norm, reject_backslash=True)
+            if violation:
+                raise ValueError(f"forbidden ZIP entry ({violation}): {raw_name}")
+            low = norm.lower()
             if entry.is_dir():
-                if ".." in entry.filename.split("/") or entry.filename.startswith("/") or not (root / entry.filename).is_dir():
-                    raise ValueError("unexpected ZIP directory: " + entry.filename)
+                if not (root / norm).is_dir():
+                    raise ValueError("unexpected ZIP directory: " + raw_name)
                 continue
-            path = pending.pop(entry.filename, None)
+            if low in seen_lower:
+                raise ValueError("duplicate or case-colliding ZIP entry: " + raw_name)
+            seen_lower.add(low)
+            present_files[norm] = entry.file_size
+            path = pending.pop(raw_name, None)
             if path is None:
-                raise ValueError("unexpected or duplicate ZIP entry: " + entry.filename)
+                raise ValueError("unexpected or duplicate ZIP entry: " + raw_name)
             with path.open("rb") as src, z.open(entry) as packed:
                 if hashlib.file_digest(src, "sha256").digest() != hashlib.file_digest(packed, "sha256").digest():
-                    raise ValueError("ZIP mismatch: " + entry.filename)
+                    raise ValueError("ZIP mismatch: " + raw_name)
+    for req_lic in REQUIRED_LICENSES:
+        if present_files.get(req_lic, 0) <= 0:
+            raise ValueError("missing or empty license in ZIP: " + req_lic)
     if pending:
         raise ValueError("missing ZIP entry: " + next(iter(pending)))
     with archive.open("rb") as f:

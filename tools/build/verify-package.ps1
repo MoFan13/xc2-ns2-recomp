@@ -257,7 +257,7 @@ if ($forbidden) {
 } else { Ok 'no pdb, log, stall or backup files' }
 
 if ($Mode -eq 'package') {
-    foreach ($d in 'setup_state.tsv', 'xc2_boot.exe', 'shader_cache', 'nup_dump', 'exefs', 'romfs', 'save', 'work', 'setup.log', 'nxrt.ini', 'app') {
+    foreach ($d in 'setup_state.tsv', 'xc2_boot.exe', 'shader_cache', 'nup_dump', 'exefs', 'romfs', 'save', 'work', 'setup.log', 'nxrt.ini', 'app', 'PRIVATE-DO-NOT-DISTRIBUTE.txt') {
         Absent $d
     }
     Ok 'package mode: no install artefacts'

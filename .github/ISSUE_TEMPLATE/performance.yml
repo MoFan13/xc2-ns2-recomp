@@ -5,8 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        **Please make sure you are on the latest release** (Launcher: **About → Check now**, or <https://github.com/weile10000/xc2-ns2-recomp/releases/latest>). Do **not** upload or link to game files, keys, or external voice/subtitle packs.
-        **请先确认已升级到最新版**（启动器 **关于 → 检查更新**）；**严禁上传或分享游戏文件、密钥及任何外部语音/字幕包或其下载链接。**
+        **Please make sure you are on the latest release** (Launcher: **About → Check now**, or <https://github.com/weile10000/xc2-ns2-recomp/releases/latest>). Do **not** upload or link to game files, keys, or external voice/subtitle packs. Before submitting any attachment, review and remove sensitive information (usernames, full paths, configs, saves, or debug dumps).
+        **请先确认已升级到最新版**（启动器 **关于 → 检查更新**）；**严禁上传或分享游戏文件、密钥及任何外部语音/字幕包或其下载链接。** 提交前请检查并删除用户名、完整路径、配置、存档与调试转储等敏感内容；公开 Issue 可先提供版本、GPU、驱动、复现步骤和已脱敏错误/帧时间摘要。
         **⚠️ Security / 防骗提醒：** Never run `irm | iex` / `powershell -enc` "cache-clear fix" commands posted by random commenters. 维护者绝不会在评论区让你运行远程下载执行命令，请仅信任 **Owner / Collaborator** 徽章回复。
 
         The report zip carries the frame times, what grew during a slow frame, and whether a cutscene had just ended. Without it a stutter report can only be guessed at.
@@ -36,18 +36,19 @@ body:
   - type: input
     id: report
     attributes:
-      label: Report zip
+      label: Redacted frame-time summary or report zip
       description: |
-        Open a command prompt in the folder you unzipped and run:
+        You can paste a redacted frame-time / hitch summary, or capture a redacted public report zip by running:
 
         ```
         app\tools\python\python.exe app\tools\report.py --no-validation
         ```
 
         For older flat installs, remove both app directory prefixes.
-        Play until it goes slow, keep going for a few seconds of the slow part, then close the game. It writes
-        `work\reports\report-<stamp>.zip` - attach that file. Nothing in it is game data.
-      placeholder: report-20261124-120000.zip
+        Play until it goes slow, keep going for a few seconds of the slow part, then close the game. By default it writes
+        a redacted summary to `work\reports\report-<stamp>.zip`. Before submitting, please review and remove any usernames,
+        full paths, configs, saves, or debug dumps.
+      placeholder: Paste a redacted summary or attach a reviewed report-20261124-120000.zip
     validations:
       required: true
   - type: dropdown

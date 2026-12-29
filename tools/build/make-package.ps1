@@ -415,13 +415,13 @@ foreach ($entry in $requiredLicenses.GetEnumerator()) {
     Copy-Item -LiteralPath $src -Destination (Join-Path $lic $entry.Value) -Force
 }
 $notes = @"
-XC2 NS2 recomp - portable package
-=================================
+XC2 NS2 recomp - official release package
+=========================================
 
-Run xc2-launcher.exe. It asks for your own legally dumped copy of the game, recompiles it on this PC and plays it.
-
-Nothing here is derived from the game. The exe is built on your PC from your own dump; the shader cache is
-translated from your own shaders. The runtime DLL and the tools below are our own code or third-party code.
+Official release packages provide the launcher (xc2-launcher.exe), runtime (xc2_rt.dll), and build tools.
+You must supply your own authorized game input to generate the game executable (xc2_boot.exe) and shader cache
+locally on your PC. Do not publicly share game files, keys, locally generated game executables, or caches.
+This is an unofficial project; game names and trademarks belong to their respective rights holders.
 
 Bundled tools and runtime libraries, each with its own licence (full texts under licenses/):
   tools/python         Python 3.13.17 (PSF) with capstone (BSD-3), lz4 (BSD-2), zstandard (BSD-3), pillow (MIT-CMU), numpy (BSD-3), nxrecomp (GPL-3.0)

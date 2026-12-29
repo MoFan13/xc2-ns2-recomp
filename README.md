@@ -20,8 +20,8 @@
 An ahead-of-time ("static") recompilation of the **Nintendo Switch 2 program of *Xenoblade Chronicles 2 – Nintendo Switch 2 Edition*** running natively on Windows x86-64 via Vulkan. **No emulator:** the game's original ARM64 NSO modules are lifted to C++, compiled natively, and linked against a lightweight Switch OS & NVN/NVN2 runtime layer.
 
 > [!IMPORTANT]
-> **This repository contains no game code, game assets, or cryptographic keys, and nothing here decrypts anything.**
-> Release packages ship only the open-source launcher, generic runtime (`xc2_rt.dll`), and build toolchain. Game-derived builds (`xc2_boot.exe`, lifted game code) and translated shader caches (`.spv`) are never distributed — they are built locally on your own PC from your own legally acquired copy of the game. A `.nup` is a plaintext container for an unencrypted dump; the launcher reads it as-is.
+> **Official release packages provide the launcher, runtime, and build tools.**
+> You must supply your own authorized game input to generate the game executable (`xc2_boot.exe`) and shader cache (`.spv`) locally on your own PC. Do **not** publicly share game files, cryptographic keys, locally generated game executables, or shader caches. Documentation screenshots, names, and trademarks belong to their respective rights holders. This is an unofficial project.
 > **Official releases are published exclusively on this repository's [GitHub Releases](https://github.com/weile10000/xc2-ns2-recomp/releases).** Any third-party videos, file-sharing links, or repacks bundling game files are completely unaffiliated with this project.
 > **⚠️ Security Warning:** Maintainers will **never** ask you in Issue comments to run `irm | iex`, `powershell -enc`, `mshta`, or any remote "cache-clear / quick-fix" command. Only trust replies with the **Owner** or **Collaborator** badge, and report any suspicious commands immediately.
 
@@ -84,7 +84,7 @@ The release package is self-contained — no Visual Studio, Python, .NET, or Zig
 | **Saves & Config** | Saved next to the launcher in `save/`, `nxrt.ini` (runtime), and `controls.ini` (in-game F1 overlay settings) |
 
 * **In-game hotkeys**: `F1` — Settings overlay · `F10` — FPS counter · `F11` / `Alt+Enter` — Fullscreen toggle
-* **Reporting a bug**: Always check you are on the [latest release](https://github.com/weile10000/xc2-ns2-recomp/releases/latest) first, then use **Launcher → Play → Record a report** (or **About → Record a report**) to capture `work\reports\report-<stamp>.zip` (contains logs, settings, and GPU capabilities — no game data) and attach it to a [GitHub Issue](https://github.com/weile10000/xc2-ns2-recomp/issues).
+* **Reporting a bug**: Always check you are on the [latest release](https://github.com/weile10000/xc2-ns2-recomp/releases/latest) first. For public [GitHub Issues](https://github.com/weile10000/xc2-ns2-recomp/issues), you can start by sharing the version, GPU, driver, reproduction steps, and a redacted error summary, or use **Launcher → Play → Record a report** (or **About → Record a report**) to generate a redacted summary zip under `work\reports\report-<stamp>.zip`. Before submitting any attachment, please review and remove sensitive information such as usernames, full paths, configs, saves, or debug dumps.
 
 </details>
 
@@ -180,8 +180,8 @@ Requirements: **Native Windows 11 x64** *(primary target covered by release test
 将《异度之刃 2 – Nintendo Switch 2 Edition》的 **Switch 2 主程序**做提前（静态）重编译，在 Windows x86-64 上通过原生 Vulkan 直接运行。**非模拟器实现：** 游戏原始的 ARM64 NSO 模块会被举升为 C++、本地原生编译，并与轻量化 Switch 系统及 NVN/NVN2 运行时层链接运行。
 
 > [!IMPORTANT]
-> **本仓库不包含任何游戏本体代码、美术资源或解密密钥，也不包含任何解密逻辑。**
-> 发行包仅分发开源启动器、通用运行时（`xc2_rt.dll`）与构建工具链；任何包含举升后游戏代码的可执行程序（`xc2_boot.exe`）与着色器缓存（`.spv`）从不随包分发，必须由你在自己电脑上使用合法持有的游戏副本现场构建。`.nup` 是未加密 dump 的明文容器，启动器只做解包读取，不参与任何解密。
+> **官方发行包提供启动器、运行库和构建工具。**
+> 用户需自行提供有权使用的游戏输入，在本机生成游戏程序（`xc2_boot.exe`）和着色器缓存（`.spv`）。请勿公开分享游戏文件、密钥、本地生成的游戏程序或缓存。文档截图、名称和商标的权利归各自权利人所有。本项目为非官方项目。
 > **本项目唯一官方发布渠道为本仓库 [GitHub Releases](https://github.com/weile10000/xc2-ns2-recomp/releases)。** 任何第三方视频、群聊或网盘附带的游戏本体资源与整合包均与本项目无任何关联。
 > **⚠️ 安全警告：** 本项目维护者**绝不会**在 Issue 评论区让你运行 `irm | iex`、`powershell -enc`、`mshta` 等所谓「清缓存修复」的远程下载执行命令。请仅信任带有 **Owner / Collaborator** 徽章的回复，遇到可疑命令切勿运行并请立即举报。
 
@@ -244,7 +244,7 @@ Requirements: **Native Windows 11 x64** *(primary target covered by release test
 | **存档与配置位置** | 均保存在启动器同级的 `save/`、`nxrt.ini`（运行时配置）与 `controls.ini`（游戏内 F1 设置与键位）中 |
 
 * **游戏内快捷键**：`F1` —— 打开设置浮层 · `F10` —— 帧率监控 · `F11` / `Alt+Enter` —— 切换全屏
-* **反馈问题**：请先确认使用的是 [最新发行版](https://github.com/weile10000/xc2-ns2-recomp/releases/latest)，然后通过 **启动器 → Play → 录一份报告**（或 **About → 录一份报告**）复现后关闭窗口，把生成的 `work\reports\report-<时间戳>.zip` 附到 [GitHub Issues](https://github.com/weile10000/xc2-ns2-recomp/issues)（内含日志、配置与显卡参数，不含任何游戏文件）。
+* **反馈问题**：请先确认使用的是 [最新发行版](https://github.com/weile10000/xc2-ns2-recomp/releases/latest)。公开 [GitHub Issues](https://github.com/weile10000/xc2-ns2-recomp/issues) 可先提供版本、GPU、驱动、复现步骤和已脱敏错误摘要，或通过 **启动器 → Play → 录一份报告**（或 **About → 录一份报告**）在 `work\reports\report-<时间戳>.zip` 生成已脱敏摘要包。提交前请检查并删除用户名、完整路径、配置、存档与调试转储等敏感内容。
 
 </details>
 

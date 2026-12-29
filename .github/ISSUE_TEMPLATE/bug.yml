@@ -8,10 +8,10 @@ body:
         **Quick checks before submitting:**
         - Update to the [latest release](https://github.com/weile10000/xc2-ns2-recomp/releases/latest) first (**About → Check now** in the launcher).
         - Common non-bugs: NVIDIA App global DLSS model M/L override causes horizontal black lines; Switch 1 mods/cheats are not directly compatible with Switch 2 3.0.1. ([Known issues](https://github.com/weile10000/xc2-ns2-recomp/blob/main/docs/COMPATIBILITY.md))
-        - **Content policy:** Do **not** upload or link to game files, dumps, keys, lifted binaries, or external voice/subtitle packs.
+        - **Content & privacy policy:** Do **not** upload or link to game files, dumps, keys, lifted binaries, or external voice/subtitle packs. Before submitting any attachment, please review and remove sensitive information such as usernames, full paths, configs, saves, or debug dumps. For public issues, you can start by sharing the version, GPU, driver, reproduction steps, and a redacted error summary.
         - **⚠️ Security warning:** Maintainers will **never** ask you to run `irm | iex`, `powershell -enc`, or any external "cache-clear / quick-fix" command in issue comments. Ignore & report such replies from non-maintainers.
 
-        **提交前请顺手确认：** 先在启动器 **关于 → 检查更新** 升级到最新版；N 卡横条黑线通常是 NVIDIA App 全局强开了 DLSS 模型 M/L 覆盖；NS1 模组/金手指与 NS2 3.0.1 不直接通用；**严禁在 Issue 中上传或分享游戏本体、密钥、举升程序及任何外部语音/字幕包或其下载链接。**
+        **提交前请顺手确认：** 先在启动器 **关于 → 检查更新** 升级到最新版；N 卡横条黑线通常是 NVIDIA App 全局强开了 DLSS 模型 M/L 覆盖；NS1 模组/金手指与 NS2 3.0.1 不直接通用；**严禁在 Issue 中上传或分享游戏本体、密钥、举升程序及任何外部语音/字幕包或其下载链接。** 提交前请检查并删除用户名、完整路径、配置、存档与调试转储等敏感内容；公开 Issue 可先提供版本、GPU、驱动、复现步骤和已脱敏错误摘要。
         **⚠️ 防骗提醒：** 维护者**绝不会**在评论区让你运行 `irm | iex`、`powershell -enc` 等所谓「清缓存修复」的远程脚本命令，请仅信任带 **Owner / Collaborator** 徽章的回复，遇可疑回复切勿运行并直接举报！
 
         ---
@@ -77,23 +77,24 @@ body:
   - type: textarea
     id: report
     attributes:
-      label: Report zip
+      label: Redacted error summary or report zip
       description: |
-        For anything about what the game draws, use the launcher: **Play -> Record a report** (or **About -> Record a report**). It starts the game with diagnostics on, and closing the window writes the zip. From a command prompt the same thing is:
+        For public issues, you can start by pasting the version, GPU, driver, reproduction steps, and a redacted error summary.
+        If you want to capture a redacted diagnostic zip, use the launcher: **Play -> Record a report** (or **About -> Record a report**), or run:
 
         ```
         app\tools\python\python.exe app\tools\report.py
         ```
 
         For older flat installs, remove both app directory prefixes.
-        Play until the problem shows, then close the game. It writes
-        `work\reports\report-<timestamp>.zip`; attach that file. For a timed run without a window, append `--headless --seconds 30`.
+        Play until the problem shows, then close the game. By default it writes a redacted public summary to
+        `work\reports\report-<timestamp>.zip` (omitting raw logs, mod names, local paths, and crash dumps). For a timed run without a window, append `--headless --seconds 30`.
 
-        The zip holds the validation layer's messages, the capability lines your driver reports, whether
-        the device was lost, your settings and the full log. Nothing in it is game data.
+        **Privacy reminder:** Before submitting, please review any file you attach and remove usernames, full paths, configs, saves, or debug dumps.
+        **隐私提醒：** 提交前请检查并删除用户名、完整路径、配置、存档与调试转储等敏感内容。公开 Issue 可先提供版本、GPU、驱动、复现步骤和已脱敏错误摘要。
 
-        For a build-step or tooling bug, a log from `work\logs\` or `setup.log` is enough.
-      placeholder: report-20261124-120000.zip
+        For a build-step or tooling bug, a redacted error excerpt is enough.
+      placeholder: Paste a redacted error summary, or attach a reviewed report-20261124-120000.zip
     validations:
       required: true
   - type: dropdown

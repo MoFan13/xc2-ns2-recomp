@@ -54,8 +54,8 @@ export const zh = {
     'play.reportClean': '上次运行',
     'play.recordReport': '录一份报告',
     'play.recordHint':
-      '想让我们查？点这里录一份报告：会用诊断模式再启动一次游戏，关掉窗口后把日志、设置和帧时间打包成 zip，可以直接附到 issue 里。',
-    'play.recordStarted': '游戏已启动。再复现一次后关掉窗口，zip 会出现在 work\\reports。',
+      '想让我们排查？点这里录一份报告：会用诊断模式再启动一次游戏，关掉窗口后会在 work\\reports 生成已脱敏的公开摘要 zip。提交前请检查并删除用户名、完整路径、配置、存档与调试转储等敏感内容；公开 Issue 也可先提供版本、GPU、驱动、复现步骤和已脱敏错误摘要。',
+    'play.recordStarted': '游戏已启动。再复现一次后关掉窗口，已脱敏报告 zip 会出现在 work\\reports（上传前请先检查）。',
     'play.reportCrashed': '游戏未正常结束',
     'play.fileNew': '（新）',
     'play.problemRepo': '未找到仓库。请在设置里指定它的文件夹。',
@@ -554,10 +554,10 @@ export const zh = {
     'about.noGameFiles': '不含任何游戏文件。',
     'about.reportTitle': '遇到问题了？',
     'about.reportHint':
-      '点一下会用诊断模式启动游戏。玩到问题出现后关掉窗口，日志、设置和帧时间会打包到 work\\reports，可以直接附到 issue 里。',
+      '点一下会用诊断模式启动游戏。玩到问题出现后关掉窗口，会在 work\\reports 生成已脱敏的公开摘要 zip。提交前请检查并删除用户名、完整路径、配置、存档与调试转储等敏感内容；公开 Issue 可先提供版本、GPU、驱动、复现步骤和已脱敏错误摘要。',
     'about.reportStart': '录制一份报告',
     'about.reportOpen': '打开报告文件夹',
-    'about.reportStarted': '游戏已启动。玩到问题出现后关掉窗口，zip 会出现在 work\\reports。',
+    'about.reportStarted': '游戏已启动。玩到问题出现后关掉窗口，已脱敏报告 zip 会出现在 work\\reports（上传前请先检查）。',
     'about.legal': '你需要自己合法 dump 的游戏副本。本项目不含游戏代码或数据，与 Nintendo 或 Monolith Soft 无隶属或背书关系。Xenoblade Chronicles、异度之刃、Nintendo 与 Nintendo Switch 2 是 Nintendo 的商标；此处仅用于说明本程序适用于哪个游戏。',
   'settings.files.checking': '正在检查文件……',
   'settings.files.dlss': 'DLSS',

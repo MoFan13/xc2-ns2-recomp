@@ -4,8 +4,10 @@ Xenoblade Chronicles 2 - Switch 2 Edition (3.0.1), static recompilation for Wind
 Release @VERSION@ - what changed in this version is in RELEASE-NOTES.md next to this
 file (English and Chinese).
 
-This folder is the *player package*. It contains no game files: the executable is
-built on your machine from your own dump, and the shaders are translated from it.
+This folder is the official release package containing the launcher, runtime,
+and build tools. You must supply your own authorized game input to generate the
+game executable (xc2_boot.exe) and shader cache locally on your PC. Do not
+publicly share game files, keys, locally generated game executables, or caches.
 
 Start here
 ----------
@@ -72,13 +74,17 @@ The other files on the release page
 
 If something goes wrong
 -----------------------
-Run this and attach the zip it prints to the issue:
+For public issues, you can start by sharing the version, GPU, driver,
+reproduction steps, and a redacted error summary. To capture a redacted public
+diagnostic zip, run:
 
   app\tools\python\python.exe app\tools\report.py
 
-It starts the game once with the diagnostics on, then packs the log, the
-validation output and your settings into work\reports\report-<stamp>.zip.
-No PowerShell 7, no .NET: the Python in app\tools\python runs it.
+It starts the game once with diagnostics on and writes a redacted summary to
+work\reports\report-<stamp>.zip (raw logs, mod names, local paths, and crash
+dumps are omitted by default). No PowerShell 7, no .NET: the Python in
+app\tools\python runs it. Before submitting any attachment, please review and
+remove usernames, full paths, configs, saves, or debug dumps.
 
 Your own files
 --------------

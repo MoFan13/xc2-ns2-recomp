@@ -8,18 +8,21 @@ Exit code 0 when every check passes. Run it before committing and after pulling;
 checks that can run without the game files.
 """
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "build"))
+from payload_rules import (
+    EXEFS_MODULE_NAMES,
+    GAME_EXTENSIONS,
+    PRIVATE_MARKER_FILENAMES,
+)
+
 # Paths that must never be tracked. docs/internal holds the working notes, work/ the build scratch,
 # xc2/game the player's own dump, xc2/build the build output.
 PRIVATE_PREFIXES = ("docs/internal/", "work/", "xc2/game/", "xc2/build/")
-
-GAME_EXTENSIONS = (
-    ".nsp", ".xci", ".nca", ".nup", ".ard", ".arh", ".nro", ".nso",
-    ".kef", ".kips", ".keys", ".pack",
-)
 
 # The lifter reads the site tables with the system locale encoding: one non-ASCII byte and the lift dies
 # with a UnicodeDecodeError. The .cmd files must stay ASCII so cmd.exe never mangles them.
@@ -43,16 +46,20 @@ def check_private_not_tracked(files):
 def check_game_data(files):
     bad = []
     for f in files:
-        low = f.lower()
-        if low.endswith(GAME_EXTENSIONS) or "/romfs/" in low or low.endswith("/main.npdm"):
+        low = f.replace("\\", "/").lower()
+        leaf = low.rsplit("/", 1)[-1]
+        if (low.endswith(GAME_EXTENSIONS)
+                or "/romfs/" in low
+                or "/exefs/" in low
+                or low.endswith("/main.npdm")
+                or leaf in PRIVATE_MARKER_FILENAMES):
             bad.append(f)
     return (not bad, bad)
 
 
 def check_no_extension_exefs(files):
     """The ExeFS modules have no extension, so the list above cannot see them."""
-    names = {"main", "sdk", "subsdk0", "subsdk1", "subsdk2", "subsdk3", "rtld"}
-    bad = [f for f in files if f.startswith("xc2/game/") and f.rsplit("/", 1)[-1] in names]
+    bad = [f for f in files if f.startswith("xc2/game/") and f.rsplit("/", 1)[-1] in EXEFS_MODULE_NAMES]
     return (not bad, bad)
 
 

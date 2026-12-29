@@ -57,7 +57,7 @@ class Reports(unittest.TestCase):
         for fps, rate, hz in [(0,0,30), (30,0,30), (60,60,60), (90,90,90), (120,120,120), (240,240,240), (241,60,60)]:
             (self.root / "nxrt.ini").write_text(f'[XC2]\nfps = {fps} ; hi\n[system]\nlanguage="ja"')
             files = self.collect("--no-validation")
-            self.assertEqual(files["run.log"], b"fresh")
+            self.assertNotIn("run.log", files)
             self.assertNotIn("frame-times.csv", files)
             exefs, env = self.calls[-1]
             self.assertEqual(exefs, patched)
@@ -153,9 +153,104 @@ class Reports(unittest.TestCase):
         old.write_bytes(b"old")
         (self.root / "nxrt.ini").write_text("unrelated")
         files = self.collect("--from-log", str(old))
-        self.assertEqual(files["run.log"], b"old")
+        self.assertNotIn("run.log", files)
         self.assertNotIn(b"unrelated", files["environment.txt"])
         self.assertNotIn("frame-times.csv", files)
         self.assertFalse(self.calls)
+        full_files = self.collect("--from-log", str(old), "--full")
+        self.assertEqual(full_files["run.log"], b"old")
         with self.assertRaises(SystemExit):
             self.collect("--from-log", str(self.root / "missing.log"))
+
+    def test_public_report_redacts_all_planted_markers_and_keeps_diagnostics(self):
+        """PRIV-01 regression: planted markers across log, driver summary, INI, mod names, and crash dump must not leak."""
+        (self.root / "PAYLOAD-VERSION").write_text("0.6.1", encoding="utf-8")
+        (self.root / "mods" / "SECRET_MOD_ALPHA").mkdir(parents=True)
+        (self.root / "mods" / "SECRET_MOD_BETA").mkdir(parents=True)
+        fake_home = "C:" + "\\Users" + "\\QA_FIXTURE"
+        (self.root / "nxrt.ini").write_text(
+            "[XC2]\n"
+            "fps = 60 ; SECRET_INI_COMMENT\n"
+            f"custom_dump_dir = {fake_home}\\SECRET_INI_PATH\n"
+            "custom_note = SECRET_INI_VALUE\n"
+            "[system]\n"
+            "language = \"zh-Hans\"\n",
+            encoding="utf-8",
+        )
+        (self.root / "controls.ini").write_text(
+            "# SECRET_CONTROLS_COMMENT\n"
+            "[pad]\n"
+            "confirm = Pad_A\n"
+            "profile_path = D:\\Secret\\SECRET_CONTROLS_PATH\n",
+            encoding="utf-8",
+        )
+
+        def launch_with_markers(argv, cwd, env):
+            log_text = "\n".join([
+                "[ 0.001 I t1] runtime: nxrt starting (ABI version 3)",
+                f"[ 0.100 I t1] fs: RomFS from {fake_home}\\SECRET_LOG_PATH",
+                "[ 0.200 I t1] gfx: device ready: AMD Radeon RX 6800 XT (driver 26.10.1), queue family 0, validation on, window surface",
+                f"[ 0.201 I t1] gfx: device ready: {fake_home}\\ SECRET_DRIVER_FIXTURE",
+                "[ 0.202 I t1] gfx: features: geometry 1 float64 1 SECRET_FEATURE_MARKER",
+                f"[ 0.300 E t1] Validation Error: [ VUID-vkCmdDraw-None-08600 ] {fake_home}\\SECRET_VUID_MARKER",
+                f"[ 0.400 E t1] gfx: vkQueueSubmit2 failed: VK_ERROR_DEVICE_LOST in {fake_home}\\SECRET_FAULT_MARKER",
+            ]) + "\n"
+            Path(env["NXRT_LOG"]).write_text(log_text, encoding="utf-8")
+            (self.root / "xc2_boot_freeze.txt").write_text("SECRET_DUMP_MARKER guest_mem=0xdeadbeef", encoding="utf-8")
+            return Mock(poll=lambda: 0)
+
+        self.intercept = launch_with_markers
+        files = self.collect()
+
+        planted = (
+            "QA_FIXTURE",
+            "SECRET_MOD_ALPHA",
+            "SECRET_MOD_BETA",
+            "SECRET_INI_COMMENT",
+            "SECRET_INI_PATH",
+            "SECRET_INI_VALUE",
+            "SECRET_CONTROLS_COMMENT",
+            "SECRET_CONTROLS_PATH",
+            "SECRET_LOG_PATH",
+            "SECRET_DRIVER_FIXTURE",
+            "SECRET_FEATURE_MARKER",
+            "SECRET_VUID_MARKER",
+            "SECRET_FAULT_MARKER",
+            "SECRET_DUMP_MARKER",
+        )
+        self.assertNotIn("run.log", files)
+        self.assertNotIn("xc2_boot_freeze.txt", files)
+        for member_name, blob in files.items():
+            text = blob.decode("utf-8", errors="replace")
+            for marker in planted:
+                self.assertNotIn(marker, member_name, f"leaked {marker} in member name {member_name}")
+                self.assertNotIn(marker, text, f"leaked {marker} in {member_name}:\n{text}")
+
+        # Verify essential diagnostic fields are preserved
+        env_txt = files["environment.txt"].decode("utf-8")
+        feat_txt = files["features.txt"].decode("utf-8")
+        vuid_txt = files["vuids.txt"].decode("utf-8")
+        lost_txt = files["device-lost.txt"].decode("utf-8")
+        self.assertIn("0.6.1", env_txt)
+        self.assertIn("2 mod folder(s) present", env_txt)
+        self.assertIn("fps = 60", env_txt)
+        self.assertIn("language = zh-Hans", env_txt)
+        self.assertIn("confirm = Pad_A", env_txt)
+        self.assertIn("AMD Radeon RX 6800 XT", feat_txt)
+        self.assertIn("driver 26.10.1", feat_txt)
+        self.assertIn("geometry 1 float64 1", feat_txt)
+        self.assertIn("VUID-vkCmdDraw-None-08600", vuid_txt)
+        self.assertIn("VK_ERROR_DEVICE_LOST", lost_txt)
+        self.assertIn("vkQueueSubmit2 failed", lost_txt)
+
+    def test_from_log_redacts_audit_repro_fixture(self):
+        """Exact audit repro: --from-log with a Windows user-profile path and trailing secret token."""
+        fixture = self.root / "audit.log"
+        fake_home = "C:" + "\\Users" + "\\QA_FIXTURE"
+        fixture.write_text(f"gfx: device ready: {fake_home}\\ SECRET_FIXTURE\n", encoding="utf-8")
+        files = self.collect("--from-log", str(fixture))
+        self.assertNotIn("run.log", files)
+        for name, blob in files.items():
+            text = blob.decode("utf-8", errors="replace")
+            self.assertNotIn("QA_FIXTURE", text, name)
+            self.assertNotIn("SECRET_FIXTURE", text, name)
