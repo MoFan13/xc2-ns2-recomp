@@ -1,5 +1,7 @@
 # Modifications to fefw-recomp
 
+2026-12-29 — Add `UiTransform::clip_16_9` in `runtime/include/nxrt/nvn_record_hooks.h` and intersect the Vulkan scissor with the centered 16:9 box in `runtime/src/gfx/nvn/nvn_replay.cpp` (dirtying `kDynVp` on change) so fullscreen-backdrop menu layers (e.g. XC2 main menu parallax Titans) stay cleanly clipped inside the 16:9 menu frame under ultrawide `uw_ui_fit`.
+
 2026-12-29 — Surface session-only Hide 2D HUD live toggle (`extras::hide_hud_enabled()` / `extras::set_hide_hud()`, Hotkey F8) in F1 Display (`runtime/src/gfx/play/play_ui.cpp`) right below HUD scale.
 
 2026-12-29 — Fix built-in TAAU edge L-shaped shadow band & black disocclusion trails on `SRC_ALPHA`-composited scenes (e.g. XC2 Blade Resonance): write an opaque `alpha = 1.0` output image (`o_out`, binding 6) alongside `o_hist` (`alpha = total` accumulated weight) in `runtime/scripts/gen_taau_shaders.py` / `taau_shaders.inc` + `runtime/src/gfx/extras/taau.{h,cpp}` and blit `h.out.img` in `runtime/src/gfx/nvn/api_dlss_replay.cpp` so out-of-bounds reprojection and disocclusion (`hw = 0`, `total = wmax < 1`) never leak sub-1.0 alpha into `RGBA8` or `>1.0` weight into `RGBA16F` HDR targets; add `taau_output_alpha_is_always_opaque` regression test in `runtime/tests/gfx/test_nvn_dlss.cpp`.

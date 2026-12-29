@@ -17,9 +17,12 @@ struct RecordState {
 struct UiTransform {
     float scale = 1, shift = 0;
     float scale_y = 1, shift_y = 0;
+    bool clip_16_9 = false;
+    uint8_t pad_[7] = {};  // keep sizeof(P_UiBind) 8-byte aligned for CmdList::emit()
     bool operator==(const UiTransform&) const = default;
     bool active() const { return scale != 1.0f || shift != 0.0f || scale_y != 1.0f || shift_y != 0.0f; }
 };
+static_assert(sizeof(UiTransform) == 24, "UiTransform must stay 8-byte aligned");
 
 // Patch an upload copy of vertex UBO0 (never guest memory).
 // For 384-byte 3-slice horizontal panels (e.g. XC2 field nameplates), the game

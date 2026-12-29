@@ -1588,6 +1588,15 @@ void set_viewports_and_scissors() {
         } else {
             sc[i] = {{0, 0}, P.extent};
         }
+        if (!center_ui && is_wide && S.vertex_ui.clip_16_9) {
+            const int32_t pad_x_px = std::max<int32_t>(0, static_cast<int32_t>(std::lround(uw_pad_x)));
+            const int32_t ui_r_px = std::min<int32_t>(static_cast<int32_t>(P.extent.width),
+                                                      pad_x_px + std::max<int32_t>(0, static_cast<int32_t>(std::lround(uw_ui_w))));
+            const int32_t x0 = std::max<int32_t>(pad_x_px, sc[i].offset.x);
+            const int32_t x1 = std::min<int32_t>(ui_r_px, sc[i].offset.x + static_cast<int32_t>(sc[i].extent.width));
+            sc[i].offset.x = x0;
+            sc[i].extent.width = static_cast<uint32_t>(std::max<int32_t>(0, x1 - x0));
+        }
     }
     if (g_bound_dyn.cb != cb) g_bound_dyn.invalidate(cb);
     if (!g_bound_dyn.vp_valid || g_bound_dyn.vp_count != nvp || std::memcmp(g_bound_dyn.vp, vp, nvp * sizeof(VkViewport)) != 0) {
@@ -7665,7 +7674,10 @@ void run_list(const CmdList& list, int depth) {
                             if (k < 16) {
                                 const uint64_t a = rg[i].address, sz = rg[i].size;
                                 const bool ui_changed = p.stage == kVertex && !k && S.vertex_ui != ui;
-                                if (ui_changed) S.vertex_ui = ui;
+                                if (ui_changed) {
+                                    if (S.vertex_ui.clip_16_9 != ui.clip_16_9) g_dirty |= kDynVp;
+                                    S.vertex_ui = ui;
+                                }
                                 if (dst[k].addr != a || dst[k].size != sz || ui_changed) {
                                     same = false;
                                     dst[k] = {a, sz};

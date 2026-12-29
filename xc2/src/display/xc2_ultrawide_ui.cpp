@@ -88,29 +88,36 @@ UiTransform uniform(RecordState& s, uint32_t, uint64_t addr, uint64_t size) {
     }
     for (float v : f) if (!std::isfinite(v)) return {};
     if ((!do_fit && !do_scale) || f[2] != 0 || f[6] != 0) return {};
-    if (f[0] >= 1.99f && f[5] <= -1.99f &&
-        std::fabs(f[3]+1) < .01f && std::fabs(f[7]-1) < .01f) return {};
+    const bool is_full_bg = f[0] >= 1.99f && f[5] <= -1.99f &&
+                            std::fabs(f[3]+1) < .01f && std::fabs(f[7]-1) < .01f;
     const float k = do_fit ? (16.f/9.f) * g.base_h / g.base_w : 1.0f;
     float pivot = 0;
-    if (do_fit && node && uw::marker_pivot(size, depth, caller, f, pivot)) {
+    if (!is_full_bg && do_fit && node && uw::marker_pivot(size, depth, caller, f, pivot)) {
         // Equivalent to 1/k precompensation about the screen centre,
         // without scaling the text itself or modifying guest memory.
         if (sample) NXLOG_I("uw", "marker %u %x %.5f", n, caller, pivot);
         return {k, (1.f-k) * pivot};
     }
-    if (size == 384) return {};
+    if (!is_full_bg && size == 384) return {};
     int side = 0;
-    if ((edges || do_scale) && node) {
+    bool clip_bg = false;
+    if ((do_fit || do_scale) && node) {
         static thread_local uw::Layout layouts[128];
         const unsigned start = unsigned(node >> 11) % 128;
         for (unsigned i = 0; i < 128; ++i) {
             auto& layout = layouts[(start + i) % 128];
             if (!layout.node || layout.node == node || n - layout.frame > 1) {
-                side = layout.observe(node, n, f);
+                if (is_full_bg) {
+                    layout.note_fullscreen_bg(node, n);
+                    return {};
+                }
+                if (edges || do_scale) side = layout.observe(node, n, f);
+                clip_bg = do_fit && layout.is_fullscreen_bg(node, n);
                 break;
             }
         }
     }
+    if (is_full_bg) return {};
     if (do_scale && side != 0) {
         const float sx = k * sc;
         const float sy = sc;
@@ -119,7 +126,7 @@ UiTransform uniform(RecordState& s, uint32_t, uint64_t addr, uint64_t size) {
         return {sx, ax - float(side) * sx, sy, ay * (1.0f - sy)};
     }
     if (!do_fit) return {};
-    return {k, (edges ? side : 0) * (1.f - k)};
+    return {k, (edges ? side : 0) * (1.f - k), 1.0f, 0.0f, clip_bg};
 }
 
 bool rect(RecordState& s, bool viewport, float* r) {

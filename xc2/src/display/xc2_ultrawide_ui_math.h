@@ -47,14 +47,26 @@ struct Layout {
     unsigned frame = 0;
     int side = 0, candidate = 0;
     bool mixed = false;
-    int observe(uint64_t id, unsigned now, const float* f) {
+    bool fullscreen_bg = false;
+    void reset_if_needed(uint64_t id, unsigned now) {
         if (id != node || now - frame > 1) *this = Layout{id, now};
         if (frame != now) {
             side = mixed ? 0 : candidate;
             candidate = 0;
             mixed = false;
+            fullscreen_bg = false;
             frame = now;
         }
+    }
+    void note_fullscreen_bg(uint64_t id, unsigned now) {
+        reset_if_needed(id, now);
+        fullscreen_bg = true;
+    }
+    bool is_fullscreen_bg(uint64_t id, unsigned now) const {
+        return node == id && frame == now && fullscreen_bg;
+    }
+    int observe(uint64_t id, unsigned now, const float* f) {
+        reset_if_needed(id, now);
         const float x = f[3], y = f[7];
         int vote = 0;
         if (std::abs(x-.84375f)<.003f && std::abs(y-.52778f)<.003f &&
