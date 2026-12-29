@@ -1,71 +1,59 @@
-XC2 NS2 Recomp v0.6.0 — The Conduit Opens
-门扉开启（Conduit）· v0.6.0 更新速览
+XC2 NS2 Recomp v0.6.1 — Maintenance, Stability & Ultrawide UI Polish
+维护、稳定性修复与超宽 UI 适配 · v0.6.1 更新速览
 ============================================================
 
-在 v0.5.0 铺设的架构地基之上，全新的 Conduit（F2 全景枢纽）正式上线：
-一切增强都为让热爱这款游戏的玩家更完整、更愉快地体验旅程，同时严格保留
-你关掉全部改进、享受原汁原味魅力的权利。
+这大概是本项目在 2026 年的最后一个版本了。提前祝各位 2027 元旦快乐！
+v0.6.1 是一次踏踏实实的维护与修坑更新，专注解决 v0.6.0 的稳定性问题、
+补齐超宽屏 UI 适配与 HUD 控制，并完成 LGPL FFmpeg 与第三方许可合规整理。
 
-1. 现代多槽位存档管理器 & Quick Hub（F2）
-   - 多槽位手动存读档 + 定时自动存档 + 统一 15 份安全轮转备份。
-   - 标题界面直接读档，支持本篇与《黄金之国伊拉》无缝热切换。
-   - 帧尾 Fence 异步回读缩略图（消除 ~85 ms 卡顿），支持界面内中/英即切。
+1. 稳定性、渲染与玩法修复
+   - RTX 50 系 / 21:9 VK_ERROR_DEVICE_LOST（#278）：g_pbr_sem_img 改为
+     4 槽按分辨率缓存 + defer_destroy 延迟退休 + PBR 门控，同步修复
+     report.py 的 link-stamp 误报。
+   - 跑图掉帧（#294）：不可变 BC/ASTC 纹理内容哈希复用与 LRU 回收。
+   - 内置 TAAU 边缘暗带与去遮挡黑影修复（独立输出 alpha=1.0）。
+   - 异刃领队拔刀卡死修复（#301）、双圣杯随行打磨（#295）、屏幕门抖动
+     缩放（#293）、黄金国标题 6-MRT 修复、#270/#272/#273/#277/#300、
+     Ontos 动态子网格可见性及启动器版本号动态绑定。
 
-2. 世界百科 World Codex（F2 · 全 10 标签双语图鉴 + 原生导航）
-   - 基于本地 3.0.1 归档实时解析（零游戏数据分发），覆盖怪物/珍稀种、
-     素材/采集、收纳包/晶片/商铺/权利书、任务/佣兵团/伊拉人和之力、
-     异刃牵绊圆环/牵绊对话与战斗教学。
-   - 严格防剧透门控，支持直接唤起原版快速旅行确认框并接力 3D 导航。
+2. 21:9 / 32:9 超宽屏 UI 适配与 HUD 控制（#222）
+   - 超宽屏默认开启 UI 边缘贴合、3-slice 名牌 1:1 菱形还原、F2 去 16:9
+     边框及主菜单 16:9 视差裁剪（保留 [xc2] uw_ui_fit = false 安全阀）。
+   - F1「显示」与启动器新增 50%–125% 实时 HUD 缩放；新增会话级「隐藏
+     2D HUD」开关与全局 F8 快捷键。
 
-3. Ontos 3D 鉴赏室、Voice Studio 与实时 3D 试衣间（F2）
-   - 自研免 spch 加载器（基于 xc3_lib/xc3_model 0.23.0）+ 独立 Vulkan
-     4x MSAA 视口，展示全量御刃者、65 异刃、304 武器与普通怪物，支持
-     PBR/M3 光照、.mot 动作、微表情、动态镜头与纯净 PNG 截图。
-   - Voice Studio 语音试听（实时 RMS 口型同步 + 双语字幕）与 F2 实时
-     3D 试衣间（换装/武器幻化预览、多角色批量应用与预设恢复）。
+3. 发行包与开源合规
+   - 切换至固定版本 LGPL FFmpeg SDK，随包附带第三方许可与公开报告脱敏。
 
-4. 11 项稳定性、帧率、显示与 PBR 渲染修复 + GitHub Discussions 上线
-   - 帧限制器休眠（#279）、无锁 fps_follow（#268）、FSR 3 补帧禁 Anti-Lag 2
-     （#269/#276）、AMD 集显大池按需导入（#245/#154/#274）、Win32 全屏对齐
-     （#277）、野外切领队坐标修复（#271）、自动对焦 DoF（#273）、暗室眼部
-     与角色阴影（#270）、体积雾闪烁/光球修复（#272）及 #278/#281 诊断增强。
-   - 正式开启 GitHub Discussions，明确主线边界与社区 Mod/金手指交流区。
-
-* 完整说明、升级提示、致谢与已知问题请查看同目录下的 RELEASE-NOTES.md
+* 完整说明、超宽 UI 致谢脉络与升级提示请查看同目录下的 RELEASE-NOTES.md
 
 ------------------------------------------------------------
-What's New in v0.6.0 (Quick Overview)
+What's New in v0.6.1 (Quick Overview)
 ------------------------------------------------------------
 
-Building on the decoupling laid in v0.5.0, the Conduit (F2) gateway is now
-live—designed to let fans enjoy Alrest more completely and joyfully while
-strictly preserving your right to toggle everything off for a stock run.
+Likely our final release of 2026 — wishing everyone a happy New Year 2027!
+v0.6.1 is a focused maintenance update addressing real v0.6.0 bugs, adding
+ultrawide UI fitting and HUD controls, and completing LGPL/licensing hygiene.
 
-1. Modern Multi-Slot Save Manager & Quick Hub (F2)
-   - Multi-slot manual saves, periodic auto-saves, and 15-backup rotation.
-   - Title-screen loading & Base <-> Torna hot-loading without restarting.
-   - Fence-deferred async thumbnails (~85 ms hitch removed) + live EN/ZH switch.
+1. Stability, Rendering & Gameplay Fixes
+   - RTX 50-series / 21:9 VK_ERROR_DEVICE_LOST (#278): 4-slot per-resolution
+     g_pbr_sem_img cache with defer_destroy() + PBR gating; fixed report.py
+     link-stamp mismatch false positive.
+   - Walking FPS drops (#294): immutable BC/ASTC VkImage content-hash reuse.
+   - Built-in TAAU edge darkening & disocclusion trails (opaque alpha=1.0).
+   - Blade leader weapon-draw handoff (#301), Dual Aegis polish (#295),
+     dither scaling (#293), Torna 6-MRT title screen, #270/#272/#273/#277/
+     #300, Ontos dynamic submesh visibility, and dynamic launcher version.
 
-2. World Codex (F2 · 10-Tab Bilingual Encyclopedia & Native Navigation)
-   - Parsed live from your own local 3.0.1 archive (zero game data shipped):
-     Monsters/Uniques, Materials/Gathering, Pouch/Chips/Shops/Deeds, Quests/
-     Merc/Torna Community, Blade Affinity/Heart-to-Hearts, and Battle Lessons.
-   - Spoiler-safe visibility gates + native Skip Travel hand-off & 3D routing.
+2. 21:9 / 32:9 Ultrawide UI Fitting & HUD Controls (#222)
+   - Default-on ultrawide edge anchoring, 3-slice nameplate 1:1 diamond
+     restoration, F2 scrim border removal, and main-menu 16:9 parallax clip
+     (with [xc2] uw_ui_fit = false fallback preserved).
+   - Live 50%-125% HUD Scale slider in F1 Display & Launcher, plus session
+     Hide 2D HUD toggle and global F8 hotkey.
 
-3. Ontos 3D Studio, Voice Studio & Live 3D Fitting Room (F2)
-   - Custom spch-free loader (built on xc3_lib/xc3_model 0.23.0) + dedicated
-     Vulkan 4x MSAA viewport for all Drivers, 65 Blades, 304 Weapons, and
-     normal monsters, with PBR/M3 lighting, .mot playback, micro-expressions,
-     dynamic camera, and clean PNG capture.
-   - Voice Studio with live RMS lip-sync & bilingual subtitles, plus live 3D
-     Fitting Room preview, multi-character batch apply, and team presets.
+3. Packaging & Licensing Hygiene
+   - Switched to pinned LGPL FFmpeg SDK, bundled third-party licenses, and
+     added automatic redaction for public diagnostic reports.
 
-4. 11 Stability, Pacing, Display & PBR Fixes + GitHub Discussions
-   - Frame-limiter sleep (#279), lock-free fps_follow (#268), FSR 3 FG
-     Anti-Lag 2 suppression (#269/#276), AMD iGPU lazy pool imports
-     (#245/#154/#274), Win32 fullscreen snap (#277), field leader-switch warp
-     fix (#271), auto-focus DoF (#273), dark-room eyes & shadows (#270),
-     volumetric fog/orbs (#272), plus #278/#281 diagnostics.
-   - Official GitHub Discussions launched with clear mainline scope.
-
-* Full release notes, upgrade steps, credits & known issues: see RELEASE-NOTES.md
+* Full release notes, ultrawide credits & upgrade steps: see RELEASE-NOTES.md
