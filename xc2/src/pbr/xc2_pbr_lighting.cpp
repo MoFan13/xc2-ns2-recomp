@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <mutex>
@@ -18,6 +19,7 @@
 #include "nxrt/memory.h"
 
 #include "xc2_game_state.h"
+#include "xc2_nav_overlay.h"
 #include "xc2_toon_grad.h"
 
 namespace xc2::pbr {
@@ -27,7 +29,90 @@ constexpr float kDegToRad = 3.14159265f / 180.0f;
 constexpr float kRadToDeg = 57.2957795f;
 constexpr float kCsmLatchStepDeg = 0.25f;
 
+uint64_t g_csm_main_base = 0;
 std::atomic<float> s_active_sun_elev_deg{45.0f};
+
+struct CsmSunLatch {
+    bool valid = false;
+    uint64_t cache_man = 0;
+    uint32_t map_id = 0;
+    float dir[3] = {0.0f, -1.0f, 0.0f};
+    float sx = 0.0f;
+    float sz = 0.0f;
+    float zenith = 45.0f;
+    float min_pitch = 18.0f;
+};
+std::mutex s_csm_latch_mu;
+CsmSunLatch s_csm_latch;
+
+void trigger_csm_immediate_rebuild(uint64_t cache_man) {
+    if (!cache_man) return;
+    // Bit 9 (0x200): immediate frustum-visible rebuild across all cascades in DrPixlShadowCacheMan::render (f_710084b6e0 @ L_710084b94c), auto-cleared same frame.
+    // Bit 4 (0x10): raise background rebuild budget x26 from 1 -> 6 tiles/frame, auto-cleared same frame.
+    if (nxrt::mem::is_mapped(cache_man, 4)) {
+        uint32_t fl = 0;
+        std::memcpy(&fl, reinterpret_cast<const void*>(cache_man), 4);
+        fl |= 0x210u;
+        std::memcpy(reinterpret_cast<void*>(cache_man), &fl, 4);
+    }
+    // Match engine teleport path (L_710084b820): 4 frames of x26=6 background rebuilds to finish off-frustum tiles cleanly.
+    if (nxrt::mem::is_mapped(cache_man + 104768ull, 2)) {
+        uint16_t fast_cnt = 0;
+        std::memcpy(&fast_cnt, reinterpret_cast<const void*>(cache_man + 104768ull), 2);
+        if (fast_cnt < 4u) {
+            fast_cnt = 4u;
+            std::memcpy(reinterpret_cast<void*>(cache_man + 104768ull), &fast_cnt, 2);
+        }
+    }
+}
+
+void clear_csm_latch_and_rebuild(uint64_t cache_man) {
+    bool was_valid = false;
+    {
+        std::lock_guard<std::mutex> lk(s_csm_latch_mu);
+        was_valid = s_csm_latch.valid;
+        s_csm_latch.valid = false;
+        s_csm_latch.cache_man = 0;
+        s_csm_latch.map_id = 0;
+    }
+    if (was_valid) {
+        trigger_csm_immediate_rebuild(cache_man);
+    }
+}
+
+void compute_csm_target_dir(float sx, float sz, float horiz, float applied_zenith, float out_dir[3]) {
+    const float az_rad = applied_zenith * kDegToRad;
+    const float sin_z = std::sin(az_rad);
+    const float cos_z = std::cos(az_rad);
+    const float inv_h = (horiz > 1e-5f) ? (1.0f / horiz) : 0.0f;
+    out_dir[0] = sin_z * sx * inv_h;
+    out_dir[1] = -cos_z;
+    out_dir[2] = sin_z * sz * inv_h;
+}
+
+uint32_t read_live_map_id_301(uint64_t main_base) {
+    uint32_t map_id = 0;
+    if (main_base && xc2::game::read_current_map_id(main_base, map_id)) {
+        return map_id;
+    }
+    return 0u;
+}
+
+bool read_light_man_sun_travel_301(uint64_t main_base, float out_travel[3]) {
+    if (!main_base) return false;
+    auto read_u64 = [](uint64_t addr, uint64_t& out) -> bool {
+        if (addr < 0x10000ull || !nxrt::mem::is_mapped(addr, 8)) return false;
+        std::memcpy(&out, reinterpret_cast<const void*>(addr), 8);
+        return true;
+    };
+    uint64_t ctx = 0;
+    if (!read_u64(main_base + 0x11c4090ull, ctx) || !ctx) return false;
+    uint64_t lm = 0;
+    if (!read_u64(ctx + 1456ull, lm) || lm < 0x10000ull) return false;
+    if (!nxrt::mem::is_mapped(lm + 272ull, 12)) return false;
+    std::memcpy(out_travel, reinterpret_cast<const void*>(lm + 272ull), 12);
+    return true;
+}
 
 bool iequals_ascii(const char* a, const char* b) {
     if (!a || !b) return false;
@@ -47,9 +132,47 @@ bool is_closed_sky_map_res(const char* map_res) {
     return iequals_ascii(map_res, "ma07a") || iequals_ascii(map_res, "ma07b");
 }
 
-bool is_sim_sun_allowed_301(int32_t dir_count, float raw_sun_intensity, float raw_sun_luma) {
+bool resolve_cached_map_res_301(uint32_t map_id, char (&out_res)[16]) {
+    out_res[0] = '\0';
+    if (map_id == 0u) return false;
+    static std::mutex s_map_res_mu;
+    static uint32_t s_cached_map_id = 0u;
+    static char s_cached_map_res[16] = {};
+    {
+        std::lock_guard<std::mutex> lk(s_map_res_mu);
+        if (s_cached_map_id == map_id && s_cached_map_res[0] != '\0') {
+            std::memcpy(out_res, s_cached_map_res, sizeof out_res);
+            return true;
+        }
+    }
+    char resolved[16] = {};
+    if (!xc2::nav::resolve_map_label(map_id, nullptr, 0, resolved, sizeof resolved) || resolved[0] == '\0') {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(s_map_res_mu);
+        s_cached_map_id = map_id;
+        std::memcpy(s_cached_map_res, resolved, sizeof s_cached_map_res);
+    }
+    std::memcpy(out_res, resolved, sizeof out_res);
+    return true;
+}
+
+bool is_sim_sun_allowed_301(uint64_t main_base, int32_t dir_count, float raw_sun_intensity, float raw_sun_luma) {
+    const uint32_t live_map_id = read_live_map_id_301(main_base);
+    const bool has_live_map = (live_map_id != 0u);
     const auto env = nxrt::extras::world_env_debug_snapshot();
-    const char* map_str = (env.valid && env.map_res[0] != '\0') ? env.map_res : "-";
+    char live_map_res[16] = {};
+    bool has_map_res = false;
+    if (has_live_map) {
+        has_map_res = resolve_cached_map_res_301(live_map_id, live_map_res);
+        if (!has_map_res && env.valid && env.map_id == live_map_id && env.map_res[0] != '\0') {
+            std::snprintf(live_map_res, sizeof live_map_res, "%s", env.map_res);
+            has_map_res = (live_map_res[0] != '\0');
+        }
+    }
+    const bool env_closed_sky = env.valid && has_live_map && env.map_id == live_map_id && is_closed_sky_map_res(env.map_res);
+    const char* map_str = has_map_res ? live_map_res : "-";
 
     const char* reason = "outdoor";
     bool allowed = true;
@@ -59,7 +182,13 @@ bool is_sim_sun_allowed_301(int32_t dir_count, float raw_sun_intensity, float ra
     } else if (dir_count <= 0) {
         allowed = false;
         reason = "no_dir_light";
-    } else if (env.valid && is_closed_sky_map_res(env.map_res)) {
+    } else if (!has_live_map) {
+        allowed = false;
+        reason = "no_live_map";
+    } else if (!has_map_res) {
+        allowed = false;
+        reason = "no_map_res";
+    } else if (is_closed_sky_map_res(live_map_res) || env_closed_sky) {
         allowed = false;
         reason = "closed_sky_map";
     } else if (raw_sun_intensity <= 0.001f && raw_sun_luma <= 0.01f) {
@@ -72,7 +201,7 @@ bool is_sim_sun_allowed_301(int32_t dir_count, float raw_sun_intensity, float ra
     static bool s_gate_prev_allowed = false;
     static const char* s_gate_prev_reason = "";
     static uint32_t s_gate_prev_map_id = 0;
-    const uint32_t cur_map_id = env.valid ? env.map_id : 0u;
+    const uint32_t cur_map_id = has_live_map ? live_map_id : 0u;
     bool log_gate = false;
     {
         std::lock_guard<std::mutex> lk(s_gate_mu);
@@ -93,11 +222,76 @@ bool is_sim_sun_allowed_301(int32_t dir_count, float raw_sun_intensity, float ra
     return allowed;
 }
 
-float csm_low_elev_bias_comp(float max_comp) {
+bool resolve_active_csm_elev_deg_301(const nxrt::extras::WorldOverrideLive& cfg,
+                                     const nxrt::extras::PbrDebugLive& dbg,
+                                     uint64_t cache_man,
+                                     float& out_elev_deg) {
+    if (!cfg.csm_enable || (!cfg.csm_true_sun_angle && !dbg.sim_sun_arc)) return false;
+    const float min_p = std::clamp(cfg.csm_min_sun_pitch, 10.0f, 75.0f);
+    const auto snap = nxrt::extras::pbr_light_snapshot();
+    if (dbg.sim_sun_arc && snap.valid && snap.sun_simulated) {
+        const float sx = -snap.sun_dir_ws[0];
+        const float sy = -snap.sun_dir_ws[1];
+        const float sz = -snap.sun_dir_ws[2];
+        if (!std::isfinite(sx) || !std::isfinite(sy) || !std::isfinite(sz)) return false;
+        const float horiz = std::hypot(sx, sz);
+        if (horiz < 1e-4f && std::fabs(sy) < 1e-4f) return false;
+        const float true_pitch = std::atan2(std::fabs(sy), horiz) * kRadToDeg;
+        const float applied = std::clamp(true_pitch, min_p, 85.0f);
+        const float applied_zenith = 90.0f - applied;
+        float tgt_dir[3] = {};
+        compute_csm_target_dir(sx, sz, horiz, applied_zenith, tgt_dir);
+        const float kLatchCos = std::cos(kCsmLatchStepDeg * kDegToRad);
+        const uint32_t cur_map_id = read_live_map_id_301(g_csm_main_base);
+        bool latch_matches = false;
+        float latch_zenith = applied_zenith;
+        {
+            std::lock_guard<std::mutex> lk(s_csm_latch_mu);
+            const float dot = tgt_dir[0] * s_csm_latch.dir[0] +
+                              tgt_dir[1] * s_csm_latch.dir[1] +
+                              tgt_dir[2] * s_csm_latch.dir[2];
+            latch_matches = s_csm_latch.valid &&
+                            (cache_man == 0 || s_csm_latch.cache_man == cache_man) &&
+                            s_csm_latch.map_id == cur_map_id &&
+                            std::fabs(min_p - s_csm_latch.min_pitch) <= 0.05f &&
+                            dot >= kLatchCos;
+            if (latch_matches) {
+                latch_zenith = s_csm_latch.zenith;
+            }
+        }
+        out_elev_deg = latch_matches ? (90.0f - latch_zenith) : applied;
+        return true;
+    }
+    if (cfg.csm_true_sun_angle) {
+        float sun_vec[3] = {};
+        bool have_sun = read_light_man_sun_travel_301(g_csm_main_base, sun_vec);
+        if (!have_sun && snap.valid) {
+            sun_vec[0] = -snap.sun_dir_ws[0];
+            sun_vec[1] = -snap.sun_dir_ws[1];
+            sun_vec[2] = -snap.sun_dir_ws[2];
+            have_sun = true;
+        }
+        if (have_sun &&
+            std::isfinite(sun_vec[0]) && std::isfinite(sun_vec[1]) && std::isfinite(sun_vec[2])) {
+            const float horiz = std::hypot(sun_vec[0], sun_vec[2]);
+            if (horiz >= 1e-4f || std::fabs(sun_vec[1]) >= 1e-4f) {
+                const float true_pitch = std::atan2(std::fabs(sun_vec[1]), horiz) * kRadToDeg;
+                out_elev_deg = std::clamp(true_pitch, min_p, 85.0f);
+                return true;
+            }
+        }
+        out_elev_deg = s_active_sun_elev_deg.load(std::memory_order_relaxed);
+        return true;
+    }
+    return false;
+}
+
+float csm_low_elev_bias_comp(float max_comp, uint64_t cache_man = 0) {
     const auto cfg = nxrt::extras::world_override_live();
     const auto dbg = nxrt::extras::pbr_debug_live();
-    if (!cfg.csm_true_sun_angle && !dbg.sim_sun_arc) return 1.0f;
-    const float elev_deg = std::clamp(s_active_sun_elev_deg.load(std::memory_order_relaxed), 12.0f, 85.0f);
+    float elev_deg = 45.0f;
+    if (!resolve_active_csm_elev_deg_301(cfg, dbg, cache_man, elev_deg)) return 1.0f;
+    elev_deg = std::clamp(elev_deg, 12.0f, 85.0f);
     const float s = (std::max)(std::sin(elev_deg * kDegToRad), 0.25f);
     return std::clamp(0.55f / s, 1.0f, max_comp);
 }
@@ -200,8 +394,6 @@ void csm_scale_res(::Ctx* c, int cascade_idx) {
     }
 }
 
-uint64_t g_csm_main_base = 0;
-
 void csm_scale_dist(::Ctx* c, int cascade_idx) {
     if (!c || !nxrt::extras::world_csm_enabled()) return;
     const auto cfg = nxrt::extras::world_override_live();
@@ -233,7 +425,7 @@ void csm_scale_bias(::Ctx* c, float floor_bias) {
     const float bs = std::clamp(cfg.csm_depth_bias, 0.25f, 3.0f);
     const float d32_mul = cfg.csm_d32_depth ? 0.65f : 1.0f;
     const float d32_floor = cfg.csm_d32_depth ? (floor_bias * 0.4f) : floor_bias;
-    const float new_bias = (std::max)(d32_floor, orig_bias * (ds / rs) * bs * d32_mul * csm_low_elev_bias_comp(1.85f));
+    const float new_bias = (std::max)(d32_floor, orig_bias * (ds / rs) * bs * d32_mul * csm_low_elev_bias_comp(1.85f, c->x[19]));
     std::memcpy(&bits, &new_bias, 4);
     c->x[8] = bits;
 }
@@ -446,7 +638,7 @@ void sample_xc2_light_snapshot_301(uint64_t main_base) {
     const auto wcfg = nxrt::extras::world_override_live();
     const auto dbg_cfg = nxrt::extras::pbr_debug_live();
     if (dbg_cfg.sim_sun_arc && snap.has_time_of_day) {
-        if (is_sim_sun_allowed_301(dir_count, raw_sun_intensity, raw_sun_luma)) {
+        if (is_sim_sun_allowed_301(main_base, dir_count, raw_sun_intensity, raw_sun_luma)) {
             const float min_pitch = wcfg.csm_enable ? wcfg.csm_min_sun_pitch : 12.0f;
             compute_sim_sun_dir_301(snap.time_of_day, dbg_cfg.sim_sun_azim_offset, min_pitch, snap.sun_dir_ws);
             snap.sun_simulated = true;
@@ -912,52 +1104,19 @@ void arm_301(uint64_t main_base) {
 
     // DrPixlShadowCacheMan::update (0x7100845f20): override baked overhead env[892] shadow pitch with true or simulated sun elevation
     nxrt::hook_add_inline(main_base + 0x8463a8ull, [](::Ctx* c, uint64_t, void*) {
-        if (!c || !nxrt::extras::world_csm_enabled()) {
+        if (!c) return;
+        const uint64_t cache_man = c->x[19];
+        if (!nxrt::extras::world_csm_enabled()) {
             s_active_sun_elev_deg.store(45.0f, std::memory_order_relaxed);
+            clear_csm_latch_and_rebuild(cache_man);
             return;
         }
         const auto cfg = nxrt::extras::world_override_live();
         const auto dbg = nxrt::extras::pbr_debug_live();
-        static std::mutex s_latch_mu;
-        static struct {
-            bool valid = false;
-            float dir[3] = {0.0f, -1.0f, 0.0f};
-            float sx = 0.0f;
-            float sz = 0.0f;
-            float zenith = 45.0f;
-            float min_pitch = 18.0f;
-        } s_csm_latch;
-
-        auto trigger_csm_immediate_rebuild = [&](uint64_t cache_man) {
-            if (!cache_man) return;
-            // Bit 9 (0x200): immediate frustum-visible rebuild across all cascades in DrPixlShadowCacheMan::render (f_710084b6e0 @ L_710084b94c), auto-cleared same frame.
-            // Bit 4 (0x10): raise background rebuild budget x26 from 1 -> 6 tiles/frame, auto-cleared same frame.
-            if (nxrt::mem::is_mapped(cache_man, 4)) {
-                uint32_t fl = 0;
-                std::memcpy(&fl, reinterpret_cast<const void*>(cache_man), 4);
-                fl |= 0x210u;
-                std::memcpy(reinterpret_cast<void*>(cache_man), &fl, 4);
-            }
-            // Match engine teleport path (L_710084b820): 4 frames of x26=6 background rebuilds to finish off-frustum tiles cleanly.
-            if (nxrt::mem::is_mapped(cache_man + 104768ull, 2)) {
-                uint16_t fast_cnt = 0;
-                std::memcpy(&fast_cnt, reinterpret_cast<const void*>(cache_man + 104768ull), 2);
-                if (fast_cnt < 4u) {
-                    fast_cnt = 4u;
-                    std::memcpy(reinterpret_cast<void*>(cache_man + 104768ull), &fast_cnt, 2);
-                }
-            }
-        };
 
         if (!cfg.csm_enable || (!cfg.csm_true_sun_angle && !dbg.sim_sun_arc)) {
             s_active_sun_elev_deg.store(45.0f, std::memory_order_relaxed);
-            bool was_valid = false;
-            {
-                std::lock_guard<std::mutex> lk(s_latch_mu);
-                was_valid = s_csm_latch.valid;
-                s_csm_latch.valid = false;
-            }
-            if (was_valid) trigger_csm_immediate_rebuild(c->x[19]);
+            clear_csm_latch_and_rebuild(cache_man);
             return;
         }
         const float orig_zenith = c->v[2].f[0];
@@ -975,13 +1134,7 @@ void arm_301(uint64_t main_base) {
             }
         }
         if (!use_sim) {
-            bool was_valid = false;
-            {
-                std::lock_guard<std::mutex> lk(s_latch_mu);
-                was_valid = s_csm_latch.valid;
-                s_csm_latch.valid = false;
-            }
-            if (was_valid) trigger_csm_immediate_rebuild(c->x[19]);
+            clear_csm_latch_and_rebuild(cache_man);
             if (!cfg.csm_true_sun_angle) {
                 s_active_sun_elev_deg.store(45.0f, std::memory_order_relaxed);
                 return;
@@ -1003,28 +1156,26 @@ void arm_301(uint64_t main_base) {
         float out_sz = sz;
         float out_zenith = applied_zenith;
         if (use_sim) {
-            const float az_rad = applied_zenith * kDegToRad;
-            const float sin_z = std::sin(az_rad);
-            const float cos_z = std::cos(az_rad);
-            const float inv_h = (horiz > 1e-5f) ? (1.0f / horiz) : 0.0f;
-            const float tgt_dir[3] = {
-                sin_z * sx * inv_h,
-                -cos_z,
-                sin_z * sz * inv_h,
-            };
+            float tgt_dir[3] = {};
+            compute_csm_target_dir(sx, sz, horiz, applied_zenith, tgt_dir);
             const float kLatchCos = std::cos(kCsmLatchStepDeg * kDegToRad);
+            const uint32_t cur_map_id = read_live_map_id_301(g_csm_main_base);
             bool did_relatch = false;
             {
-                std::lock_guard<std::mutex> lk(s_latch_mu);
+                std::lock_guard<std::mutex> lk(s_csm_latch_mu);
                 const float dot = tgt_dir[0] * s_csm_latch.dir[0] +
                                   tgt_dir[1] * s_csm_latch.dir[1] +
                                   tgt_dir[2] * s_csm_latch.dir[2];
                 const bool need_relatch = !s_csm_latch.valid ||
+                                          s_csm_latch.cache_man != cache_man ||
+                                          s_csm_latch.map_id != cur_map_id ||
                                           std::fabs(min_p - s_csm_latch.min_pitch) > 0.05f ||
                                           dot < kLatchCos;
                 did_relatch = need_relatch;
                 if (need_relatch) {
                     s_csm_latch.valid = true;
+                    s_csm_latch.cache_man = cache_man;
+                    s_csm_latch.map_id = cur_map_id;
                     s_csm_latch.dir[0] = tgt_dir[0];
                     s_csm_latch.dir[1] = tgt_dir[1];
                     s_csm_latch.dir[2] = tgt_dir[2];
@@ -1038,7 +1189,7 @@ void arm_301(uint64_t main_base) {
                 out_zenith = s_csm_latch.zenith;
             }
             if (did_relatch) {
-                trigger_csm_immediate_rebuild(c->x[19]);
+                trigger_csm_immediate_rebuild(cache_man);
             }
             c->v[0].f[0] = out_sx;
             c->v[1].f[0] = out_sz;
